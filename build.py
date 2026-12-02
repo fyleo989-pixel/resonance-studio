@@ -8,3 +8,4 @@ with ZipFile(root / "docs" / "connector.zip", "w", ZIP_DEFLATED) as archive:
         if source.is_file():
             archive.write(source, "extension/" + source.name)
 print("Built docs/connector.zip")
+

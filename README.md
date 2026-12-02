@@ -1,4 +1,4 @@
-# 共鳴 Resonance Studio Web 0.3.5
+# 共鳴 Resonance Studio Web 0.3.6
 
 GitHub Pages 網站搭配 Edge Manifest V3 連接器。支援 ChatGPT、Claude、Gemini，從網站提出問題，依序送出並收回答案。
 
@@ -42,3 +42,4 @@ https://fyleo989-pixel.github.io/resonance-studio/
 執行 node tests/regression.cjs。測試涵蓋接話、同題各答、暫停與重新整理後讀回、三站初次建立對話、切換對話、完成訊號、重送去重、背景程序重啟、網站來源與分頁歸屬。
 
 執行 python3 build.py 更新網站可下載的連接器。這些測試使用 DOM 與瀏覽器訊息介面的替身，需要登入官方網站的端對端驗證仍待完成。
+

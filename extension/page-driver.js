@@ -80,10 +80,13 @@ export async function runPageAction(m) {
     if (config.landing.test(route)) return '';
     throw Error('分頁離開支援的聊天畫面');
   }
+  function inputText(input) {
+    return typeof input.value==='string' ? input.value : input.innerText || '';
+  }
   function prepare() {
     const route=path(), input=composer().element;
     if (!input) throw Error('找不到輸入框，請登入官方聊天頁');
-    if (normal(input.innerText || input.value)) throw Error('輸入框已有文字，請先清空');
+    if (normal(inputText(input))) throw Error('輸入框已有文字，請先清空');
     if (first(config.stop)) throw Error('這個分頁仍在回答，請等待完成');
     return {path:route};
   }
@@ -92,23 +95,44 @@ export async function runPageAction(m) {
     input.focus();
     if (input.tagName === 'TEXTAREA') {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,m.prompt);
-      input.dispatchEvent(new Event('input',{bubbles:true}));
+      input.dispatchEvent(new InputEvent('input',{
+        bubbles:true,composed:true,inputType:'insertText',data:m.prompt
+      }));
     } else if (!document.execCommand('insertText',false,m.prompt)) {
       throw Error('無法填入提示詞，請手動接管');
     }
+    let sawInput=false;
+    let sawEmpty=false;
+    let sawButton=false;
     for (let i=0; i<40; i++) {
       await new Promise(resolve=>setTimeout(resolve,150));
-      if (path() !== original || !input.isConnected || normal(input.innerText || input.value) !== normal(m.prompt)) {
-        throw Error('輸入內容或對話已變更，請手動確認');
+      if(path()!==original)throw Error('[CONVERSATION_CHANGED] 填入後對話網址改變，已暫停送出');
+      // React may replace the editor during its input handler.
+      const found=composer();
+      if(found.ambiguous)throw Error('[COMPOSER_AMBIGUOUS] 填入後出現多個輸入框，已暫停送出');
+      const currentInput=found.element;
+      if(!currentInput || !currentInput.isConnected)continue;
+      sawInput=true;
+      const actual=normal(inputText(currentInput));
+      const expected=normal(m.prompt);
+      if(!actual){sawEmpty=true;continue;}
+      if(actual!==expected) {
+        throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 '+expected.length+' 字元，實際 '+actual.length+' 字元）');
       }
-      const button=first(config.send);
+      sawEmpty=false;
+      const button=first(config.send) || currentInput.form?.querySelector('button[type="submit"],input[type="submit"]');
+      sawButton=!!button;
       if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !first(config.stop)) {
         button.click();
         return {state:'sent'};
       }
     }
-    throw Error('找不到可用的送出按鈕，提示詞已留在輸入框');
+    if(!sawInput)throw Error('[COMPOSER_MISSING] 填入後輸入框消失，已暫停送出');
+    if(sawEmpty)throw Error('[INPUT_VALUE_RESET] 頁面將填入內容清空，已暫停送出');
+    throw Error(sawButton ? '[SEND_DISABLED] 送出按鈕尚未啟用，提示詞已留在輸入框' :
+      '[SEND_NOT_FOUND] 找不到送出按鈕，提示詞已留在輸入框');
   }
+
   function completed(answer, anchor) {
     let group=answer;
     while (group && group !== document.body && !group.contains(anchor)) {
@@ -149,3 +173,4 @@ export async function runPageAction(m) {
     return {error:error.message,origin:location.origin};
   }
 }
+

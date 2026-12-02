@@ -30,7 +30,7 @@ async function appHarness({flow='return',restore=null,stopOnSend=false}={}) {
     const respond=result=>listeners.message({source:context.window,origin:context.location.origin,
       data:{channel:'resonance:response',id:message.id,result}});
     let result;
-    if(message.action==='hello')result={version:'0.3.5'};
+    if(message.action==='hello')result={version:'0.3.6'};
     if(message.action==='open')result={tabId:1};
     if(message.action==='probe')result={ready:true,busy:false};
     if(message.action==='send') {
@@ -76,12 +76,21 @@ async function appTests() {
 }
 function connectorHarness(host) {
   let handler;
-  const fixture={users:[],answers:[],busy:false,clicks:0,editorSelector:'#prompt-textarea',shadow:false,ambiguous:false};
+  const fixture={users:[],answers:[],busy:false,clicks:0,editorSelector:'#prompt-textarea',shadow:false,ambiguous:false,replaceOnInput:false,editOnInput:false};
   const page={hostname:host,origin:'https://'+host,pathname:host==='chatgpt.com'?'/':host==='claude.ai'?'/new':'/app'};
-  const input={getClientRects:()=>[1],innerText:'',isConnected:true,focus(){}};
+  let input={getClientRects:()=>[1],innerText:'',isConnected:true,focus(){},
+    dispatchEvent(){
+      if(fixture.editOnInput)input.innerText='USER EDIT';
+      if(fixture.replaceOnInput) {
+        const previous=input;
+        input={...previous,isConnected:true};
+        previous.isConnected=false;
+      }
+    }
+  };
   const button={getClientRects:()=>[1],disabled:false,getAttribute:()=>null,click:()=>fixture.clicks++};
   const document={
-    body:{},execCommand:(command,unused,text)=>{input.innerText=text;return true;},querySelectorAll(selector){
+    body:{},execCommand:(command,unused,text)=>{input.innerText=text;input.dispatchEvent();return true;},querySelectorAll(selector){
       if(selector==='*' && fixture.shadow)return [{shadowRoot:{
         querySelectorAll:inner=>inner===fixture.editorSelector?[input]:[]
       }}];
@@ -93,7 +102,10 @@ function connectorHarness(host) {
       return [];
     }
   };
-  const context={__resonanceConnectorV3:true,setTimeout:fn=>setImmediate(fn),document,location:page,Node:{DOCUMENT_POSITION_FOLLOWING:4},chrome:{runtime:{
+  const textareaPrototype={};
+  Object.defineProperty(textareaPrototype,'value',{set(value){this.value=value;}});
+  const context={InputEvent:class {constructor(type,options){this.type=type;Object.assign(this,options);}},
+    HTMLTextAreaElement:{prototype:textareaPrototype},__resonanceConnectorV3:true,setTimeout:fn=>setImmediate(fn),document,location:page,Node:{DOCUMENT_POSITION_FOLLOWING:4},chrome:{runtime:{
     id:'extension',onMessage:{addListener:fn=>handler=fn}
   }},console};
   vm.createContext(context);
@@ -107,9 +119,25 @@ function connectorHarness(host) {
   function user(text) {return {innerText:text,getClientRects:()=>[1],compareDocumentPosition:()=>4};}
   function answer(text,copy=true) {return {innerText:text,getClientRects:()=>[1],
     contains:()=>false,querySelector:()=>copy?{}:null,parentElement:null};}
-  return {call,fixture,page,user,answer,context};
+  return {call,fixture,page,user,answer,context,get input(){return input;}};
 }
 async function connectorTests() {
+  const replaced=connectorHarness('chatgpt.com');
+  replaced.fixture.replaceOnInput=true;
+  assert.equal((await replaced.call({action:'send',job:'replaced',prompt:'TEST'})).state,'sent');
+  assert.equal(replaced.fixture.clicks,1);
+  const edited=connectorHarness('chatgpt.com');
+  edited.fixture.editOnInput=true;
+  assert.match((await edited.call({action:'send',job:'edited',prompt:'TEST'})).error,/INPUT_TEXT_CHANGED/);
+  assert.equal(edited.fixture.clicks,0);
+  const native=connectorHarness('chatgpt.com');
+  native.input.tagName='TEXTAREA';
+  native.input.value='';
+  native.input.innerText='stale default text';
+  native.fixture.replaceOnInput=true;
+  assert.equal((await native.call({action:'send',job:'native',prompt:'TEST'})).state,'sent');
+  assert.equal(native.fixture.clicks,1);
+
   for(const shadow of [false,true]) {
     const fallback=connectorHarness('chatgpt.com');
     fallback.fixture.editorSelector='[role="textbox"][contenteditable="true"]';
@@ -153,7 +181,7 @@ async function workerTests() {
   const sender={frameId:0,url:'https://fyleo989-pixel.github.io/resonance-studio/',tab:{id:42}};
   const chrome={
     action:{onClicked:{addListener(){}}},
-    runtime:{getManifest:()=>({version:'0.3.5'}),onMessage:{addListener:fn=>handler=fn}},
+    runtime:{getManifest:()=>({version:'0.3.6'}),onMessage:{addListener:fn=>handler=fn}},
     windows:{update:async()=>{}},
     scripting:{executeScript:async options=>{
       if(missingResults)return [];
@@ -212,3 +240,4 @@ async function workerTests() {
   await workerTests();
   console.log('Passed relay, independent answers, pause/reload recovery, provider navigation, completion detection, deduplication, worker restart and origin checks.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+

@@ -19,7 +19,7 @@ async function refreshDiagnostics() {
   try {
     const result=await rpc('diagnostics',{},4000);
     $('diagnosticLog').textContent=JSON.stringify({
-      website:'0.3.5',steps:localDiagnostics,connector:result.entries
+      website:'0.3.6',steps:localDiagnostics,connector:result.entries
     },null,2);
   } catch(error) {
     logStep({action:'diagnostics',error:error.message});
@@ -104,7 +104,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.3.5，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.3.6，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action,ai:extra.ai,started:Date.now()});
     window.postMessage({channel:'resonance:request', id, action, ...extra}, location.origin);
@@ -114,8 +114,8 @@ async function check() {
   $('connection').textContent = '正在檢查連接器…';
   try {
     const result = await rpc('hello', {}, 2500);
-    connection = ['0.3.3','0.3.4','0.3.5'].includes(result.version);
-    $('connection').textContent = connection ? 'Edge 連接器 v'+result.version+' 已連線' : '請更新 Edge 連接器至 v0.3.5';
+    connection = ['0.3.3','0.3.4','0.3.5','0.3.6'].includes(result.version);
+    $('connection').textContent = connection ? 'Edge 連接器 v'+result.version+' 已連線' : '請更新 Edge 連接器至 v0.3.6';
   } catch {
     connection = false;
     $('connection').textContent = '連接器未連線 · 可從左側下載安裝';
@@ -393,3 +393,4 @@ if (data.run) {
   if (data.run.current) showManual('重新整理後已暫停。繼續讀回會查詢原回合。');
 }
 check();
+
