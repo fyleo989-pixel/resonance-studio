@@ -30,7 +30,7 @@ async function appHarness({flow='return',restore=null,stopOnSend=false}={}) {
     const respond=result=>listeners.message({source:context.window,origin:context.location.origin,
       data:{channel:'resonance:response',id:message.id,result}});
     let result;
-    if(message.action==='hello')result={version:'0.3.0'};
+    if(message.action==='hello')result={version:'0.3.1'};
     if(message.action==='open')result={tabId:1};
     if(message.action==='probe')result={ready:true,busy:false};
     if(message.action==='send') {
@@ -124,21 +124,21 @@ async function workerTests() {
   const sender={frameId:0,url:'https://fyleo989-pixel.github.io/resonance-studio/',tab:{id:42}};
   const chrome={
     action:{onClicked:{addListener(){}}},
-    runtime:{getManifest:()=>({version:'0.3.0'}),onMessage:{addListener:fn=>handler=fn}},
+    runtime:{getManifest:()=>({version:'0.3.1'}),onMessage:{addListener:fn=>handler=fn}},
     windows:{update:async()=>{}},
     scripting:{executeScript:async()=>{}},
     storage:{session:{get:async key=>({[key]:structuredClone(session[key])}),
       set:async obj=>{for(const [key,v]of Object.entries(obj))session[key]=structuredClone(v);}}},
     tabs:{
       create:async obj=>{const tab={id:100+Object.keys(tabs).length,...obj};tabs[tab.id]=tab;return tab;},
-      get:async id=>tabs[id],
+      get:async id=>({...tabs[id],url:undefined,openerTabId:0}),
       update:async()=>{},
       sendMessage:async(id,m)=>{
         sent.push(m);
-        if(m.action==='prepare')return {path:''};
-        if(m.action==='send')return {state:'sent'};
-        if(m.action==='poll')return {state:'candidate',path:'/c/new',text:'complete answer'};
-        return {ready:true};
+        if(m.action==='prepare')return {path:'',origin:'https://chatgpt.com'};
+        if(m.action==='send')return {state:'sent',origin:'https://chatgpt.com'};
+        if(m.action==='poll')return {state:'candidate',path:'/c/new',text:'complete answer',origin:'https://chatgpt.com'};
+        return {ready:true,origin:'https://chatgpt.com'};
       }
     }
   };

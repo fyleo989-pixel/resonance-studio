@@ -27,34 +27,39 @@ function serial(key, action) {
 async function aiTab(key, ai, open) {
   const saved = await get(key);
   if (saved) {
+    let tab;
     try {
-      const tab = await chrome.tabs.get(saved);
-      if (tab.openerTabId !== undefined && tab.openerTabId !== Number(key.split(':')[1])) {
-        throw Error('分頁歸屬已變更');
-      }
-      if (new URL(tab.url).origin !== new URL(urls[ai]).origin) throw Error('AI 分頁已離開官方網站');
-      return tab;
-    } catch(error) {
-      if (!open) throw Error('原 AI 分頁已關閉或離開官方網站，請手動接管');
-      // An existing mapping must never silently turn a pending job into a new chat.
-      throw Error('原 AI 分頁已關閉，請結束本次後開始新討論');
+      tab = await chrome.tabs.get(saved);
+    } catch (error) {
+      throw Error('原 AI 分頁已關閉（'+error.message+'），請結束本次後開始新討論');
     }
+    // The session mapping binds this tab to its dashboard. openerTabId is
+    // browser-managed metadata and can change without changing that binding.
+    const address = tab.url || tab.pendingUrl;
+    if (address && new URL(address).origin !== new URL(urls[ai]).origin) {
+      throw Error('AI 分頁目前位於 '+new URL(address).origin+'，請回到 '+urls[ai]);
+    }
+    return tab;
   }
   if (!open) throw Error('找不到原 AI 分頁，請手動接管');
   const tab = await chrome.tabs.create({url:urls[ai],active:true,openerTabId:Number(key.split(':')[1])});
   await put(key,tab.id);
   return tab;
 }
-async function message(tabId, payload, inject = true) {
+async function message(tabId, payload, expectedOrigin, inject = true) {
   try {
     const response = await chrome.tabs.sendMessage(tabId,payload);
     if (!response) throw Error('連接器沒有回應');
+    if (response.origin !== expectedOrigin) throw Error('AI 連接器版本不符，請重新整理官方分頁');
     if (response.error) throw Error(response.error);
     return response;
   } catch(error) {
     if (inject && /Receiving end does not exist|Could not establish connection/i.test(error.message)) {
       await chrome.scripting.executeScript({target:{tabId},files:['connector.js']});
-      return message(tabId,payload,false);
+      return message(tabId,payload,expectedOrigin,false);
+    }
+    if (/Cannot access|Missing host permission|Cannot read properties/i.test(error.message)) {
+      throw Error('連接器無法存取這個 AI 網站，請在 Edge 擴充功能的網站存取權允許該網站（'+error.message+'）');
     }
     throw error;
   }
@@ -66,13 +71,14 @@ async function handle(m, sender) {
   const scope = 'tab:'+sender.tab.id+':'+m.workspace+':'+m.ai;
   return serial(scope,async () => {
     const tab = await aiTab(scope,m.ai,m.action === 'open');
+    const expectedOrigin = new URL(urls[m.ai]).origin;
     if (m.action === 'open') return {tabId:tab.id};
     if (m.action === 'focus') {
       await chrome.tabs.update(tab.id,{active:true});
       await chrome.windows.update(tab.windowId,{focused:true});
       return {ok:true};
     }
-    if (m.action === 'probe') return message(tab.id,{action:'probe'});
+    if (m.action === 'probe') return message(tab.id,{action:'probe'},expectedOrigin);
     if (!/^[\w-]{1,80}$/.test(m.job || '')) throw Error('回合識別碼不符');
     const jobKey = 'job:'+sender.tab.id+':'+m.job;
     if (m.action === 'send') {
@@ -84,13 +90,13 @@ async function handle(m, sender) {
         if (existing.tabId !== tab.id || existing.scope !== scope) throw Error('回合歸屬不符');
         return {state:existing.state};
       }
-      const prepared = await message(tab.id,{action:'prepare'});
+      const prepared = await message(tab.id,{action:'prepare'},expectedOrigin);
       // Persist before invoking the page. A retry of the same job only polls.
       const job = {scope,tabId:tab.id,original:prepared.path,bound:prepared.path,
         state:'prepared',started:Date.now(),text:'',stableSince:0};
       await put(jobKey,job);
       try {
-        await message(tab.id,{action:'send',job:m.job,prompt:m.prompt},false);
+        await message(tab.id,{action:'send',job:m.job,prompt:m.prompt},expectedOrigin,false);
         job.state='sent';
         await put(jobKey,job);
       } catch(error) {
@@ -104,7 +110,7 @@ async function handle(m, sender) {
       const job = await get(jobKey);
       if (!job || job.scope !== scope || job.tabId !== tab.id) throw Error('原回合連線已遺失，請手動貼回答案');
       if (job.state === 'complete') return {state:'complete',text:job.text};
-      const result = await message(tab.id,{action:'poll',job:m.job,bound:job.bound});
+      const result = await message(tab.id,{action:'poll',job:m.job,bound:job.bound},expectedOrigin);
       if (result.path && !job.bound) job.bound=result.path;
       if (result.text !== job.text || result.state !== 'candidate') {
         job.stableSince=Date.now();

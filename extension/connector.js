@@ -116,7 +116,7 @@
       if (m.action==='send') return send(m);
       if (m.action==='poll') return poll(m);
       throw Error('未知操作');
-    }).then(reply,error=>reply({error:error.message}));
+    }).then(result=>reply({...result,origin:location.origin}),error=>reply({error:error.message,origin:location.origin}));
     return true;
   });
 })();
