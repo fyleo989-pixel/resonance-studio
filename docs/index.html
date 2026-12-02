@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.3.8">
+<link rel="stylesheet" href="style.css?v=0.4.0">
 </head>
 <body>
 <div class="layout">
@@ -18,9 +18,9 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.3.8" download>下載 Edge 連接器 v0.3.8</a>
+<a href="connector.zip?v=0.4.0" download>下載 Edge 連接器 v0.4.0</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.3.8</small>
+<small>共鳴 Web · v0.4.0</small>
 </div>
 </aside>
 <main>
@@ -43,10 +43,22 @@
 <button id="accept" class="primary">收錄回答並繼續</button>
 </section>
 <footer>
-<div class="compose">
+<div id="composeBox" class="compose">
+<div id="attachments" class="attachments" hidden></div>
+<div id="urlBar" class="url-bar" hidden>
+<label class="sr-only" for="urlInput">網站連結</label>
+<input id="urlInput" type="url" placeholder="貼上網站連結（https://...），將自動擷取網頁內容並附上網址">
+<button id="addUrl" class="secondary" type="button">加入</button>
+<button id="closeUrlBar" class="secondary" type="button">關閉</button>
+</div>
 <label class="sr-only" for="question">討論問題</label>
-<textarea id="question" rows="2" placeholder="提出問題，讓不同的觀點在這裡相遇…"></textarea>
+<textarea id="question" rows="2" placeholder="提出問題，讓不同的觀點在這裡相遇…（支援直接貼上或拖放圖片）"></textarea>
 <div class="composebar">
+<div class="compose-tools">
+<button id="toggleUrlBar" class="secondary tool-btn" type="button" title="附加網站連結並擷取內容">＋ 網站</button>
+<label class="secondary tool-btn file-btn" title="附加圖片（也支援拖放或 Ctrl+V 貼上）">＋ 圖片<input id="imageInput" type="file" accept="image/*" multiple></label>
+<button id="copyDraftPrompt" class="secondary tool-btn" type="button" title="複製即將送出的完整提示詞">複製提示詞</button>
+</div>
 <span id="flowHint">依所選順序交流觀點</span>
 <button id="stop" class="secondary" disabled>暫停</button>
 <button id="resume" class="secondary" hidden>繼續讀回</button>
@@ -54,7 +66,7 @@
 <button id="start" class="primary">開始討論</button>
 </div>
 </div>
-<small class="footnote">討論儲存在這台裝置的瀏覽器。自動模式會將本次問題與所附內容傳送給勾選的 AI。</small>
+<small class="footnote">討論儲存在這台裝置的瀏覽器。自動模式會將本次問題、網站內容與圖片傳送給勾選的 AI。</small>
 </footer>
 </main>
 <aside id="panel" class="right">
@@ -63,7 +75,7 @@
 <label>討論方式<select id="flow"><option value="relay">依序接話</option><option value="return">依序接話，最後回到第一位</option><option value="independent">同題各答</option></select></label>
 <label>接話輪數<select id="rounds"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
 <label>連接方式<select id="mode"><option value="auto">自動送出並收回回答</option><option value="manual">手動貼回回答</option></select></label>
-<p class="muted">ChatGPT → Claude → Gemini。每位的「開啟」按鈕可供登入與查看連線。</p>
+<p id="orderHint" class="muted">目前順序：ChatGPT → Claude → Gemini。可拖曳或使用 ↑↓ 調整順序。</p>
 <hr>
 <h2>專案背景</h2>
 <label class="sr-only" for="memory">專案背景</label>
@@ -76,7 +88,6 @@
 <a href="setup.html">安裝與使用說明</a>
 </aside>
 </div>
-<script src="app.js?v=0.3.8"></script>
+<script src="app.js?v=0.4.0"></script>
 </body>
 </html>
-

@@ -4,3 +4,47 @@
 
 .diagnostics{margin:8px 24px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:12px;max-height:32vh;overflow:auto}.diagnostics p{color:var(--muted)}.diagnostics summary{cursor:pointer}.diagnostics pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:Consolas,monospace;line-height:1.6}
 
+/* v0.4.0 新增：訊息複製按鈕、參與者拖曳排序、網站與圖片附件 */
+.meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.user .meta{flex-direction:row-reverse}
+.meta-actions{display:flex;gap:6px;align-items:center}
+.mini-btn{font-size:11px;padding:3px 8px;border-radius:6px;background:var(--input);border:1px solid var(--line);color:var(--muted)}
+.mini-btn:hover{color:inherit;border-color:var(--accent)}
+
+.person{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 6px;border-radius:8px;border:1px solid transparent;transition:border-color .15s,background .15s}
+.person[draggable="true"]{cursor:grab}
+.person.dragging{opacity:.45}
+.person.drag-over{border-color:var(--accent);background:var(--input)}
+.person-left{display:flex;align-items:center;gap:6px;min-width:0}
+.order-badge{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:5px;background:var(--input);border:1px solid var(--line);font-size:11px;color:var(--muted);flex:none}
+.person-actions{display:flex;align-items:center;gap:4px;flex:none}
+.person-actions .move-btn{padding:4px 6px;font-size:11px;line-height:1}
+
+.compose.drag-active{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 30%,transparent)}
+.compose-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tool-btn{font-size:12px;padding:6px 10px;border-radius:8px;line-height:1.2}
+.file-btn{display:inline-flex;align-items:center;cursor:pointer;font-weight:normal}
+.file-btn input{display:none}
+.file-btn.disabled{opacity:.4;pointer-events:none}
+.composebar{flex-wrap:wrap}
+
+.url-bar{display:flex;gap:6px;align-items:center;margin-bottom:8px}
+.url-bar input{flex:1;min-width:0;font:inherit;font-size:13px;color:inherit;background:var(--input);border:1px solid var(--line);border-radius:8px;padding:7px 10px;outline:none}
+.url-bar input:focus{border-color:var(--accent)}
+.url-bar button{font-size:12px;padding:7px 10px}
+
+.attachments{display:flex;flex-wrap:wrap;gap:8px;padding:4px 4px 10px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.att-chip{display:inline-flex;align-items:center;gap:6px;max-width:260px;background:var(--input);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px}
+.att-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att-chip small{font-size:11px;color:var(--accent);flex:none}
+.att-img{position:relative;display:inline-flex;align-items:center;gap:6px;background:var(--input);border:1px solid var(--line);border-radius:8px;padding:4px 8px 4px 4px;font-size:12px;max-width:220px}
+.att-img img{width:40px;height:40px;object-fit:cover;border-radius:6px;flex:none}
+.att-img span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att-remove{background:transparent;border:0;color:var(--muted);padding:2px 4px;font-size:13px;line-height:1;border-radius:4px;flex:none}
+.att-remove:hover{color:inherit;background:var(--panel)}
+
+.msg-attachments{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.msg-link{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:7px;background:var(--panel);border:1px solid var(--line);font-size:12px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.msg-thumb{max-width:180px;max-height:140px;border-radius:8px;border:1px solid var(--line);object-fit:cover}
+
+

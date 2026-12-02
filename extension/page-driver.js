@@ -2,7 +2,7 @@ export async function runPageAction(m) {
   const host = location.hostname;
   const configuration = {
     'chatgpt.com': {
-      composer:[
+      composer: [
         '#prompt-textarea',
         'textarea[name="prompt-textarea"]',
         'textarea[placeholder*="ChatGPT"]',
@@ -13,206 +13,894 @@ export async function runPageAction(m) {
         'main [contenteditable="true"]',
         'main textarea'
       ],
-      user:['[data-message-author-role="user"]'],
-      answers:['[data-message-author-role="assistant"]','[data-testid="assistant-message"]','[data-role="assistant"]'],
-      send:['button[data-testid="send-button"]','#composer-submit-button',
-        'button[aria-label="Send prompt"]','button[aria-label="Send message"]',
-        'button[aria-label="傳送提示"]','button[aria-label="傳送訊息"]',
+      user: [
+        '[data-message-author-role="user"]',
+        'article[data-turn="user"]',
+        '[data-turn="user"]'
+      ],
+      answers: [
+        '[data-message-author-role="assistant"]',
+        'article[data-turn="assistant"]',
+        '[data-turn="assistant"]'
+      ],
+      send: [
+        'button[data-testid="send-button"]',
+        '#composer-submit-button',
+        'button[data-testid="composer-send-button"]',
+        'button[aria-label="Send prompt"]',
+        'button[aria-label="Send message"]',
+        'button[aria-label="傳送提示"]',
+        'button[aria-label="傳送訊息"]',
         'button[aria-label="发送消息"]',
-        'button[aria-label="Send" i]','button[aria-label="傳送"]',
-        'button[aria-label="送出"]','button[aria-label="发送"]',
-        'button[title="Send" i]','button[title="傳送"]',
-        'button[data-testid="composer-send-button"]'],
-      stop:['button[data-testid="stop-button"]','button[aria-label="Stop generating"]','button[aria-label*="停止"]'],
-      complete:['button[data-testid="copy-turn-action-button"]','button[aria-label*="Copy" i]','button[aria-label*="複製"]'],
-      conversation:/^(?:\/g\/[^/]+)?\/c\/[\w-]+$/,
-      landing:/^\/?$/
+        'button[aria-label="Send" i]',
+        'button[aria-label="傳送"]',
+        'button[aria-label="送出"]',
+        'button[aria-label="发送"]',
+        'button[title="Send" i]',
+        'button[title="傳送"]'
+      ],
+      stop: [
+        'button[data-testid="stop-button"]',
+        'button[aria-label="Stop generating"]',
+        'button[aria-label="Stop streaming"]',
+        'button[aria-label*="Stop generating" i]',
+        'button[aria-label*="Stop streaming" i]',
+        'button[aria-label*="停止"]'
+      ],
+      streaming: [
+        '.result-streaming',
+        '[data-is-streaming="true"]'
+      ],
+      complete: [
+        'button[data-testid="copy-turn-action-button"]',
+        'button[data-testid="good-response-turn-action-button"]',
+        'button[data-testid="bad-response-turn-action-button"]',
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="复制"]',
+        'button[aria-label*="Good response" i]',
+        'button[aria-label*="Regenerate" i]',
+        'button[aria-label*="重新產生"]',
+        'button[aria-label*="重新生成"]'
+      ],
+      conversation: /^(?:\/g\/[^/]+)?\/c\/[^/?#]+(?:\/[^/?#]+)?$/,
+      landing: /^(?:\/g\/[^/]+)?\/?$/
     },
     'claude.ai': {
-      composer:['.ProseMirror[contenteditable="true"]'],
-      user:['[data-testid="user-message"]'],
-      answers:['[data-testid="assistant-message"]','.font-claude-response'],
-      send:['button[data-testid="send-button"]','button[aria-label="Send message"]','button[aria-label="Send Message"]','button[aria-label*="傳送"]'],
-      stop:['button[aria-label="Stop response"]','button[data-testid="stop-button"]','button[aria-label*="停止"]'],
-      complete:['button[data-testid*="copy" i]','button[aria-label*="Copy" i]','button[aria-label*="複製"]'],
-      conversation:/^\/chat\/[\w-]+$/,
-      landing:/^\/new\/?$/
+      composer: [
+        '.ProseMirror[contenteditable="true"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'fieldset [contenteditable="true"]'
+      ],
+      user: ['[data-testid="user-message"]'],
+      answers: [
+        '[data-testid="assistant-message"]',
+        '.font-claude-response',
+        '.font-claude-message',
+        '[data-is-streaming] .standard-markdown',
+        '[data-is-streaming]'
+      ],
+      send: [
+        'button[data-testid="send-button"]',
+        'button[aria-label="Send message"]',
+        'button[aria-label="Send Message"]',
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="傳送"]',
+        'button[aria-label*="發送"]',
+        'button[aria-label*="送出"]',
+        'button[aria-label*="发送"]'
+      ],
+      stop: [
+        'button[aria-label="Stop response"]',
+        'button[data-testid="stop-button"]',
+        'button[aria-label*="Stop response" i]',
+        'button[aria-label*="Stop generating" i]',
+        'button[aria-label*="停止"]'
+      ],
+      streaming: [
+        '[data-is-streaming="true"]'
+      ],
+      complete: [
+        'button[data-testid="action-bar-copy"]',
+        'button[data-testid*="copy" i]',
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="复制"]',
+        'button[aria-label*="Retry" i]',
+        'button[aria-label*="重試"]'
+      ],
+      conversation: /^(?:\/chat\/[\w-]+|\/project\/[\w-]+)$/,
+      landing: /^(?:\/new)?\/?$/
     },
     'gemini.google.com': {
-      composer:['rich-textarea [contenteditable="true"]'],
-      user:['user-query .query-text','user-query .user-query-content','user-query'],
-      answers:['model-response message-content','.model-response-text'],
-      send:['button.send-button','button[aria-label^="Send" i]','button[aria-label*="傳送"]'],
-      stop:['button.stop-button','button[aria-label*="Stop response" i]','button[aria-label*="停止"]'],
-      complete:['copy-button','button[aria-label*="Copy" i]','button[aria-label*="複製"]'],
-      conversation:/^(?:\/u\/\d+)?\/app\/[\w-]+$/,
-      landing:/^(?:\/u\/\d+)?\/app\/?$/
+      composer: [
+        'rich-textarea .ql-editor',
+        'rich-textarea [contenteditable="true"]',
+        'rich-textarea [contenteditable="plaintext-only"]',
+        'rich-textarea [contenteditable]',
+        'rich-textarea textarea',
+        '.ql-editor[contenteditable]',
+        '.text-input-field [contenteditable]',
+        '.text-input-field textarea',
+        '[role="textbox"][contenteditable="true"]',
+        '[role="textbox"][contenteditable="plaintext-only"]',
+        '[role="textbox"][contenteditable]',
+        '[contenteditable][aria-label*="Gemini" i]',
+        '[contenteditable][aria-label*="輸入"]',
+        '[contenteditable][aria-label*="詢問"]',
+        '[contenteditable][data-placeholder]',
+        'main [contenteditable="true"]',
+        'main [contenteditable="plaintext-only"]',
+        'main textarea',
+        'textarea'
+      ],
+      user: [
+        'user-query .query-text',
+        'user-query .user-query-content',
+        'user-query',
+        '.user-query-bubble-with-background'
+      ],
+      answers: [
+        'model-response message-content',
+        'model-response .markdown',
+        '.model-response-text',
+        'message-content',
+        'model-response'
+      ],
+      send: [
+        'button.send-button:not(.stop)',
+        'button[aria-label^="Send" i]',
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="傳送"]',
+        'button[aria-label*="提交"]',
+        'button[aria-label*="送出"]',
+        'button[aria-label*="發送"]',
+        'button[aria-label*="发送"]'
+      ],
+      stop: [
+        'button.stop-button',
+        'button.send-button.stop',
+        'button[aria-label*="Stop response" i]',
+        'button[aria-label*="Stop generating" i]',
+        'button[aria-label*="停止"]'
+      ],
+      streaming: [
+        'model-response .avatar_spinner_animation',
+        'model-response [aria-busy="true"]'
+      ],
+      complete: [
+        'copy-button',
+        'button[data-test-id="copy-button"]',
+        'message-actions button',
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="复制"]'
+      ],
+      conversation: /^(?:\/u\/\d+)?\/(?:app|gem\/[^/]+)\/[\w-]+$/,
+      landing: /^(?:\/u\/\d+)?\/(?:app|gem\/[^/]+)?\/?$/
     }
   };
+
   const config = configuration[host];
-  if (!config) return {origin:location.origin,error:'目前位於不支援的網站'};
-  const normal = text => (text || '').replace(/[\s\u200b]+/g,'');
-  const visible = el => el.getClientRects().length>0;
-  const roots=[document];
-  for(let index=0;index<roots.length;index++) {
-    for(const el of roots[index].querySelectorAll('*')) {
-      if(el.shadowRoot)roots.push(el.shadowRoot);
-    }
+  if (!config) return {origin: location.origin, error: '目前位於不支援的網站'};
+
+  const normal = text => (text || '').replace(/[\s\u200b]+/g, '');
+  function visible(el) {
+    if (!el) return false;
+    if (el.getClientRects().length > 0) return true;
+    try {
+      const style = getComputedStyle(el);
+      if (style.display === 'contents' && style.visibility !== 'hidden') {
+        return (el.textContent || '').trim().length > 0 || el.children.length > 0;
+      }
+    } catch {}
+    return false;
   }
-  const query = selector => roots.flatMap(root=>[...root.querySelectorAll(selector)]);
-  const first = selectors => selectors.flatMap(query).find(visible);
+
+  function getRoots(start = document) {
+    const roots = [start];
+    for (let i = 0; i < roots.length; i++) {
+      let elements = [];
+      try { elements = roots[i].querySelectorAll('*'); } catch {}
+      for (const el of elements) {
+        if (el.shadowRoot) roots.push(el.shadowRoot);
+      }
+    }
+    return roots;
+  }
+
+  function queryIn(start, selector) {
+    const out = [];
+    for (const root of getRoots(start)) {
+      try { out.push(...root.querySelectorAll(selector)); } catch {}
+    }
+    return out;
+  }
+
+  const query = selector => queryIn(document, selector);
+  const first = selectors => (selectors || []).flatMap(query).find(visible);
+
+  function parentCrossingShadow(el) {
+    if (!el) return null;
+    if (el.parentElement) return el.parentElement;
+    const root = el.getRootNode?.();
+    return root && root.host ? root.host : null;
+  }
+
+  function containsCrossingShadow(container, target) {
+    let cur = target;
+    while (cur) {
+      if (cur === container) return true;
+      cur = parentCrossingShadow(cur);
+    }
+    return false;
+  }
+
+  function topDocumentNode(el) {
+    let cur = el;
+    while (cur) {
+      const root = cur.getRootNode?.();
+      if (root === document) return cur;
+      if (root && root.host) cur = root.host;
+      else return cur;
+    }
+    return el;
+  }
+
+  function isAfter(anchor, el) {
+    if (!anchor || !el || anchor === el) return false;
+    if (containsCrossingShadow(anchor, el) || containsCrossingShadow(el, anchor)) return false;
+    const pos = anchor.compareDocumentPosition(el);
+    if (!(pos & Node.DOCUMENT_POSITION_DISCONNECTED)) {
+      return Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        !(pos & Node.DOCUMENT_POSITION_CONTAINED_BY);
+    }
+    const topA = topDocumentNode(anchor);
+    const topB = topDocumentNode(el);
+    if (!topA || !topB || topA === topB) return false;
+    return Boolean(topA.compareDocumentPosition(topB) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
   function composer() {
-    for(const selector of config.composer) {
-      const candidates=query(selector).filter(visible).filter(el=>!el.disabled && el.getAttribute?.('aria-disabled')!=='true');
-      if(candidates.length===1)return {element:candidates[0],selector};
-      if(candidates.length>1) return {element:null,selector,ambiguous:true};
+    let firstAmbiguous = null;
+    for (const selector of config.composer) {
+      const candidates = query(selector)
+        .filter(visible)
+        .filter(el => !el.disabled && el.getAttribute?.('aria-disabled') !== 'true')
+        .filter(el => el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ||
+          (el.isContentEditable && el.getAttribute?.('contenteditable') !== 'false'));
+      if (candidates.length === 1) return {element: candidates[0], selector};
+      if (candidates.length > 1) {
+        const scoped = candidates.filter(el => el.closest?.('rich-textarea, form, main'));
+        if (scoped.length === 1) return {element: scoped[0], selector};
+        if (!firstAmbiguous) firstAmbiguous = {element: null, selector, ambiguous: true};
+      }
     }
-    return {element:null,selector:null};
+    return firstAmbiguous || {element: null, selector: null};
   }
+
   function list(selectors) {
     for (const selector of selectors) {
-      const found=query(selector).filter(visible);
+      const found = query(selector).filter(visible);
       if (found.length) return found;
     }
     return [];
   }
+
   function path() {
-    let pathname=location.pathname;
-    try {if(window.top.location.origin===location.origin)pathname=window.top.location.pathname;} catch {}
-    const route=pathname.replace(/\/$/,'');
+    let pathname = location.pathname;
+    try {
+      if (window.top.location.origin === location.origin) pathname = window.top.location.pathname;
+    } catch {}
+    const route = pathname.replace(/\/$/, '');
     if (config.conversation.test(route)) return route;
     if (config.landing.test(route)) return '';
-    throw Error('分頁離開支援的聊天畫面');
+    // 若仍在該 AI 網域且頁面上確實看得到聊天輸入框或對話訊息，不因新路由格式直接中斷
+    if (!/^\/(?:auth|login|signin|signup|pricing|settings|account|privacy|terms)\b/i.test(route)) {
+      if (composer().element || list(config.user).length > 0 || list(config.answers).length > 0) {
+        return route;
+      }
+    }
+    throw Error('分頁離開支援的聊天畫面（目前路徑：' + (pathname || '/') + '）');
   }
+
   function inputText(input) {
-    return typeof input.value==='string' ? input.value : input.innerText || '';
+    if (typeof input.value === 'string') return input.value;
+    // 只讀可見的 innerText，避免讀到 contenteditable 內隱藏的 placeholder 或輔助標籤
+    const text = input.innerText || '';
+    const placeholder = input.getAttribute?.('data-placeholder') || input.getAttribute?.('aria-placeholder') || '';
+    if (placeholder && normal(text) === normal(placeholder)) return '';
+    return text;
   }
+
+  const BLOCK_TAGS = new Set(['P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE', 'SECTION', 'ARTICLE', 'TR', 'HR']);
+
+  function cleanText(el) {
+    if (!el) return '';
+    const parts = [];
+    const appendNewline = () => {
+      if (parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n');
+    };
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const val = node.nodeValue || '';
+        if (val.trim()) parts.push(val);
+        else if (val.includes(' ') && parts.length && !/\s$/.test(parts[parts.length - 1])) parts.push(' ');
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
+      let isBlock = false;
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const tag = node.tagName;
+        if (tag === 'BR') { parts.push('\n'); return; }
+        if (tag === 'BUTTON' || tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' ||
+            tag === 'SVG' || tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' ||
+            tag === 'FORM' || tag === 'NAV') return;
+        const role = node.getAttribute?.('role');
+        if (role === 'button' || role === 'toolbar' || role === 'menu' || role === 'menubar') return;
+        if (node.getAttribute?.('aria-hidden') === 'true') return;
+        if (node.classList?.contains('sr-only')) return;
+        try {
+          const st = getComputedStyle(node);
+          if (st.display === 'none' || st.visibility === 'hidden') return;
+        } catch {}
+        isBlock = BLOCK_TAGS.has(tag);
+        if (isBlock) appendNewline();
+      }
+      if (node.shadowRoot) walk(node.shadowRoot);
+      for (const child of node.childNodes || []) walk(child);
+      if (isBlock) appendNewline();
+    }
+    walk(el);
+    return parts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function extractText(el) {
+    if (!el) return '';
+    // 若容器內有專屬 markdown 回答區塊（例如 ChatGPT / Claude / Gemini 的正文區），優先只擷取回答正文
+    const allMarkdowns = queryIn(el, '.markdown, .prose, .standard-markdown, message-content').filter(visible);
+    const markdowns = allMarkdowns.filter(node =>
+      !allMarkdowns.some(other => other !== node && containsCrossingShadow(other, node))
+    );
+    if (markdowns.length) {
+      const joined = markdowns.map(n => (n.innerText || n.textContent || '').trim()).filter(Boolean).join('\n\n');
+      if (joined) return joined;
+    }
+    // 備援容器可能內含複製／編輯等按鈕列或 sr-only 標題，使用 cleanText 過濾掉非正文元素
+    return cleanText(el);
+  }
+
+  function overlapsComposer(el, comp) {
+    if (!el || !comp) return false;
+    return el === comp || containsCrossingShadow(el, comp) || containsCrossingShadow(comp, el);
+  }
+
+  function hasJobInRoots(rootNode, job) {
+    if (!rootNode || !job) return false;
+    if (hasJob(rootNode, job)) return true;
+    for (const root of getRoots(rootNode)) {
+      if (root === rootNode) continue;
+      if (normal(root.textContent).includes(job)) return true;
+    }
+    return false;
+  }
+
+  function inspectDom(job) {
+    const scope = document.querySelector('main') || document.body;
+    const roots = getRoots(document);
+    const testIds = new Set();
+    const roles = new Set();
+    const dataKeys = new Set();
+    for (const r of roots) {
+      let els = [];
+      try { els = r.querySelectorAll('[data-testid], [role], [data-message-author-role], [data-turn]'); } catch {}
+      for (const el of els) {
+        const tid = el.getAttribute?.('data-testid');
+        if (tid && testIds.size < 25) testIds.add(tid);
+        const role = el.getAttribute?.('role');
+        if (role && roles.size < 15) roles.add(role);
+        for (const attr of el.getAttributeNames?.() || []) {
+          if ((attr.includes('message') || attr.includes('turn') || attr.includes('author') || attr.includes('role')) && dataKeys.size < 15) {
+            dataKeys.add(attr + '=' + (el.getAttribute(attr) || '').slice(0, 24));
+          }
+        }
+      }
+    }
+    const blocks = [];
+    if (scope) {
+      const candidates = queryIn(scope, 'article, section, div, p').filter(el => {
+        if (!visible(el)) return false;
+        if (el.closest?.('form, nav, header, footer, aside')) return false;
+        const t = (el.innerText || '').trim();
+        return t.length >= 15 && t.length <= 20000 && el.children.length <= 8;
+      });
+      const seen = new Set();
+      for (const el of candidates.slice(-30)) {
+        const t = (el.innerText || '').trim();
+        const sig = t.slice(0, 30);
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        blocks.push({
+          tag: el.tagName.toLowerCase(),
+          tid: el.getAttribute?.('data-testid') || undefined,
+          cls: typeof el.className === 'string' ? el.className.trim().slice(0, 60) : undefined,
+          len: t.length,
+          head: t.slice(0, 24)
+        });
+        if (blocks.length >= 6) break;
+      }
+    }
+    return {
+      title: (document.title || '').slice(0, 40),
+      mainCount: document.querySelectorAll('main').length,
+      iframeCount: document.querySelectorAll('iframe').length,
+      shadowRoots: Math.max(0, roots.length - 1),
+      bodyTextLen: (document.body?.innerText || '').trim().length,
+      bodyHasJob: hasJobInRoots(document.body, job),
+      testIds: [...testIds],
+      dataKeys: [...dataKeys],
+      blocks
+    };
+  }
+
+  function findUserAnchorByJob(job) {
+    const comp = composer().element;
+    const mains = [...document.querySelectorAll('main')];
+    const scope = mains.find(m => hasJobInRoots(m, job)) || document.body;
+    if (!scope || !hasJobInRoots(scope, job)) return null;
+    // 優先從常見回合容器找包含本回合 UUID 的最內層節點
+    const turnSelectors = ['article', '[data-testid*="turn"]', '[data-testid*="message"]', '[role="article"]'];
+    for (const sel of turnSelectors) {
+      const hits = queryIn(scope, sel)
+        .filter(el => visible(el) && !overlapsComposer(el, comp) && hasJobInRoots(el, job));
+      if (hits.length) {
+        const innermost = hits.filter(el => !hits.some(other => other !== el && containsCrossingShadow(el, other)));
+        return innermost.at(-1) || hits.at(-1);
+      }
+    }
+    // 最後備援：在對話主區域內直接找包含 job 的最深層可見文字元素
+    const all = queryIn(scope, 'div, p, section, li, span').filter(el => {
+      if (!visible(el) || overlapsComposer(el, comp)) return false;
+      if (el.closest?.('form, nav, header, footer, aside, textarea, [contenteditable="true"]')) return false;
+      return hasJobInRoots(el, job);
+    });
+    if (!all.length) return null;
+    const deepest = all.filter(el => !all.some(other => other !== el && containsCrossingShadow(el, other)));
+    return deepest.at(-1) || all.at(-1);
+  }
+
+  function findFallbackAnswersAfter(anchor, job) {
+    const comp = composer().element;
+    const scope = [...document.querySelectorAll('main')].find(m => containsCrossingShadow(m, anchor)) || document.body;
+    if (!scope || !anchor) return [];
+    // 備援 1：找 anchor 之後的所有 article / turn 容器
+    const turns = queryIn(scope, 'article, [data-testid*="turn"], [role="article"]')
+      .filter(el => visible(el) && !overlapsComposer(el, comp) && isAfter(anchor, el) && !hasJobInRoots(el, job));
+    if (turns.length) return turns;
+    // 備援 2：找 anchor 之後的 markdown / prose 回答區塊
+    const blocks = queryIn(scope, '.markdown, .prose, .standard-markdown, message-content')
+      .filter(el => visible(el) && !overlapsComposer(el, comp) && isAfter(anchor, el) && !hasJobInRoots(el, job));
+    if (blocks.length) return blocks;
+    // 備援 3：沿 anchor 往上找到有後續兄弟節點的回合外殼，取後續非空兄弟節點
+    let cur = anchor;
+    while (cur && cur !== scope && cur !== document.body) {
+      const nextSiblings = [];
+      let sib = cur.nextElementSibling;
+      while (sib) {
+        if (visible(sib) && !overlapsComposer(sib, comp) && !hasJobInRoots(sib, job) && extractText(sib).length > 0) {
+          nextSiblings.push(sib);
+        }
+        sib = sib.nextElementSibling;
+      }
+      if (nextSiblings.length) return nextSiblings;
+      cur = parentCrossingShadow(cur);
+    }
+    return [];
+  }
+
+  function hasJob(el, job) {
+    if (!el || !job) return false;
+    return normal(el.innerText).includes(job) || normal(el.textContent).includes(job);
+  }
+
+  function isStreaming(answer) {
+    if (first(config.stop)) return true;
+    if (config.streaming && first(config.streaming)) return true;
+    let cur = answer;
+    while (cur && cur !== document.body) {
+      if (cur.getAttribute?.('data-is-streaming') === 'true' ||
+          cur.classList?.contains('result-streaming')) {
+        return true;
+      }
+      cur = parentCrossingShadow(cur);
+    }
+    return false;
+  }
+
+  function clearInput(input) {
+    input.focus();
+    if (input.tagName === 'TEXTAREA') {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '');
+      input.dispatchEvent(new InputEvent('input', {
+        bubbles: true, composed: true, inputType: 'deleteContentBackward', data: null
+      }));
+      return;
+    }
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(input);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      document.execCommand('delete', false);
+    } catch {}
+    if (normal(inputText(input))) {
+      input.textContent = '';
+      input.dispatchEvent(new InputEvent('input', {
+        bubbles: true, composed: true, inputType: 'deleteContentBackward', data: null
+      }));
+    }
+  }
+
   function prepare() {
-    const route=path(), input=composer().element;
+    const route = path(), input = composer().element;
     if (!input) throw Error('找不到輸入框，請登入官方聊天頁');
-    if (normal(inputText(input))) throw Error('輸入框已有文字，請先清空');
+    let existingText = inputText(input);
+    // 若殘留的是上一次未送出的共鳴草稿（平台自動還原），直接代為清空
+    if (normal(existingText) && existingText.trim().startsWith('〔共鳴回合 ')) {
+      clearInput(input);
+      existingText = inputText(input);
+    }
+    if (normal(existingText)) {
+      throw Error('輸入框已有文字，請先清空（偵測到：「' + existingText.trim().slice(0, 40) + '」）');
+    }
     if (first(config.stop)) throw Error('這個分頁仍在回答，請等待完成');
-    return {path:route};
+    return {path: route};
   }
+
+  function insertPrompt(input, text) {
+    input.focus();
+    if (input.tagName === 'TEXTAREA') {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, text);
+      input.dispatchEvent(new InputEvent('input', {
+        bubbles: true, composed: true, inputType: 'insertText', data: text
+      }));
+      return true;
+    }
+
+    // 明確把游標放進 contenteditable 編輯器內，避免背景分頁時 execCommand 無效
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(input);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch {}
+
+    let inserted = false;
+    try {
+      inserted = document.execCommand('insertText', false, text);
+    } catch {}
+    if (inserted && normal(inputText(input))) return true;
+
+    // 備援 1：透過模擬貼上事件寫入（ProseMirror / Quill 皆支援原生 paste）
+    try {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', text);
+      const pasteEvent = new ClipboardEvent('paste', {
+        bubbles: true, cancelable: true, clipboardData: dt
+      });
+      input.dispatchEvent(pasteEvent);
+    } catch {}
+    if (normal(inputText(input))) return true;
+
+    // 備援 2：直接寫入文字節點並派發 input 事件
+    try {
+      input.textContent = text;
+      input.dispatchEvent(new InputEvent('input', {
+        bubbles: true, composed: true, inputType: 'insertText', data: text
+      }));
+    } catch {}
+    return Boolean(normal(inputText(input)));
+  }
+
+  function textMatchesPrompt(actual, expected, job) {
+    if (actual === expected) return true;
+    // ProseMirror / Quill 可能自動將 Markdown 前綴轉為格式區塊，只要包含本回合識別碼且長度合理即通過
+    if (job && actual.includes(job)) {
+      const minLen = Math.min(expected.length, Math.max(20, Math.floor(expected.length * 0.7)));
+      if (actual.length >= minLen) return true;
+    }
+    return false;
+  }
+
   async function confirmSubmitted(m) {
-    for(let i=0;i<40;i++) {
-      await new Promise(resolve=>setTimeout(resolve,150));
-      const latest=list(config.user).at(-1);
-      if(latest && normal(latest.innerText).includes(m.job))return {state:'sent'};
-      const field=composer().element;
-      if(first(config.stop) && (!field || !normal(inputText(field))))return {state:'sent'};
+    for (let i = 0; i < 40; i++) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      const latest = list(config.user).at(-1);
+      if (latest && hasJob(latest, m.job)) return {state: 'sent'};
+      if (findUserAnchorByJob(m.job)) return {state: 'sent'};
+      const field = composer().element;
+      if (first(config.stop) && (!field || !normal(inputText(field)))) return {state: 'sent'};
     }
     throw Error('[SUBMIT_UNCONFIRMED] 已嘗試送出，尚未確認頁面接受；請查看官方分頁，避免重複送出');
   }
-  async function send(m) {
-    const original=prepare().path, input=composer().element;
+
+  function dataUrlToFile(img) {
+    const comma = img.dataUrl.indexOf(',');
+    const meta = img.dataUrl.slice(0, comma);
+    const mimeMatch = meta.match(/data:([^;]+);base64/i);
+    const mime = mimeMatch ? mimeMatch[1] : (img.type || 'image/png');
+    const binary = atob(img.dataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new File([bytes], img.name || 'image.png', {type: mime});
+  }
+
+  function countAttachmentPreviews(input) {
+    const scope = input?.closest?.('form, fieldset, main') || document;
+    return queryIn(scope, 'img[src^="blob:"], img[src^="data:"], [data-testid*="attachment"], [data-testid*="file"], [aria-label*="Remove" i], [aria-label*="移除"]').filter(visible).length;
+  }
+
+  async function attachImages(input, images) {
+    if (!Array.isArray(images) || !images.length) return;
+    const files = images.map(dataUrlToFile);
+    const beforeCount = countAttachmentPreviews(input);
+    const dt = new DataTransfer();
+    for (const file of files) dt.items.add(file);
+
+    // 方式 1：優先模擬剪貼簿貼上圖片（ChatGPT、Claude、Gemini 均支援）
     input.focus();
-    if (input.tagName === 'TEXTAREA') {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,m.prompt);
-      input.dispatchEvent(new InputEvent('input',{
-        bubbles:true,composed:true,inputType:'insertText',data:m.prompt
-      }));
-    } else if (!document.execCommand('insertText',false,m.prompt)) {
+    try {
+      const pasteEvent = new ClipboardEvent('paste', {
+        bubbles: true, cancelable: true, clipboardData: dt
+      });
+      input.dispatchEvent(pasteEvent);
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 600));
+
+    // 方式 2：若尚未出現預覽，改找頁面上的 <input type="file"> 注入檔案
+    if (countAttachmentPreviews(input) <= beforeCount) {
+      const formScope = input.closest?.('form, fieldset') || document;
+      let fileInputs = queryIn(formScope, 'input[type="file"]');
+      if (!fileInputs.length) fileInputs = query('input[type="file"]');
+      const targetInput = fileInputs.find(el => {
+        const accept = (el.getAttribute('accept') || '').toLowerCase();
+        return !accept || accept.includes('image') || accept.includes('*');
+      }) || fileInputs[0];
+      if (targetInput) {
+        const dt2 = new DataTransfer();
+        for (const file of files) dt2.items.add(file);
+        try {
+          targetInput.files = dt2.files;
+          targetInput.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+          targetInput.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
+        } catch {}
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+
+  async function send(m) {
+    const original = prepare().path;
+    let input = composer().element;
+    const hasImages = Array.isArray(m.images) && m.images.length > 0;
+    if (hasImages) {
+      await attachImages(input, m.images);
+      input = composer().element || input;
+    }
+    if (!insertPrompt(input, m.prompt)) {
       throw Error('無法填入提示詞，請手動接管');
     }
-    let sawInput=false;
-    let sawEmpty=false;
-    let sawButton=false;
-    for (let i=0; i<40; i++) {
-      await new Promise(resolve=>setTimeout(resolve,150));
-      if(path()!==original)throw Error('[CONVERSATION_CHANGED] 填入後對話網址改變，已暫停送出');
-      // React may replace the editor during its input handler.
-      const found=composer();
-      if(found.ambiguous)throw Error('[COMPOSER_AMBIGUOUS] 填入後出現多個輸入框，已暫停送出');
-      const currentInput=found.element;
-      if(!currentInput || !currentInput.isConnected)continue;
-      sawInput=true;
-      const actual=normal(inputText(currentInput));
-      const expected=normal(m.prompt);
-      if(!actual){sawEmpty=true;continue;}
-      if(actual!==expected) {
-        throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 '+expected.length+' 字元，實際 '+actual.length+' 字元）');
+    let sawInput = false;
+    let sawEmpty = false;
+    let sawButton = false;
+    const expected = normal(m.prompt);
+    const maxLoops = hasImages ? 90 : 40;
+    for (let i = 0; i < maxLoops; i++) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      if (path() !== original) throw Error('[CONVERSATION_CHANGED] 填入後對話網址改變，已暫停送出');
+      // React / 框架可能會在輸入後替換編輯器節點
+      const found = composer();
+      if (found.ambiguous) throw Error('[COMPOSER_AMBIGUOUS] 填入後出現多個輸入框，已暫停送出');
+      const currentInput = found.element;
+      if (!currentInput || !currentInput.isConnected) continue;
+      sawInput = true;
+      const actual = normal(inputText(currentInput));
+      if (!actual) { sawEmpty = true; continue; }
+      if (!textMatchesPrompt(actual, expected, m.job)) {
+        throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 ' + expected.length + ' 字元，實際 ' + actual.length + ' 字元）');
       }
-      sawEmpty=false;
-      const button=first(config.send) || currentInput.form?.querySelector('button[type="submit"],input[type="submit"]');
-      sawButton=!!button;
+      sawEmpty = false;
+      const button = first(config.send) || currentInput.form?.querySelector('button[type="submit"],input[type="submit"]');
+      sawButton = Boolean(button);
       if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !first(config.stop)) {
         button.click();
         return confirmSubmitted(m);
       }
     }
-    if(!sawInput)throw Error('[COMPOSER_MISSING] 填入後輸入框消失，已暫停送出');
-    if(sawEmpty)throw Error('[INPUT_VALUE_RESET] 頁面將填入內容清空，已暫停送出');
-    if(sawButton || first(config.stop))throw Error('[SEND_DISABLED] 送出按鈕尚未啟用，提示詞已留在輸入框');
-    const liveInput=composer().element;
-    if(path()!==original || !liveInput || normal(inputText(liveInput))!==normal(m.prompt)) {
+    if (!sawInput) throw Error('[COMPOSER_MISSING] 填入後輸入框消失，已暫停送出');
+    if (sawEmpty) throw Error('[INPUT_VALUE_RESET] 頁面將填入內容清空，已暫停送出');
+    if (sawButton || first(config.stop)) throw Error('[SEND_DISABLED] 送出按鈕尚未啟用，提示詞已留在輸入框');
+
+    const liveInput = composer().element;
+    if (path() !== original || !liveInput || !textMatchesPrompt(normal(inputText(liveInput)), expected, m.job)) {
       throw Error('[INPUT_TEXT_CHANGED] 送出前內容再次改變，已暫停送出');
     }
     liveInput.focus();
-    if(liveInput.form && typeof liveInput.form.requestSubmit==='function') {
+    if (liveInput.form && typeof liveInput.form.requestSubmit === 'function') {
       liveInput.form.requestSubmit();
     } else {
-      liveInput.dispatchEvent(new KeyboardEvent('keydown',{
-        key:'Enter',code:'Enter',keyCode:13,which:13,
-        bubbles:true,cancelable:true,composed:true
+      liveInput.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+        bubbles: true, cancelable: true, composed: true
       }));
-      liveInput.dispatchEvent(new KeyboardEvent('keyup',{
-        key:'Enter',code:'Enter',keyCode:13,which:13,
-        bubbles:true,cancelable:true,composed:true
+      liveInput.dispatchEvent(new KeyboardEvent('keyup', {
+        key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+        bubbles: true, cancelable: true, composed: true
       }));
     }
     return confirmSubmitted(m);
   }
 
-  function completed(answer) {
-    let group=answer;
-    while(group && group!==document.body) {
-      const controls=group.querySelectorAll(config.complete.join(','));
-      for(const control of controls) {
-        if(answer.compareDocumentPosition(control)&Node.DOCUMENT_POSITION_FOLLOWING)return true;
+  function completed(answer, anchor) {
+    let group = answer;
+    while (group && group !== document.body && !containsCrossingShadow(group, anchor)) {
+      for (const selector of config.complete) {
+        const matches = queryIn(group, selector);
+        // 排除位於程式碼區塊內的複製按鈕，避免串流中途誤判完成
+        if (matches.some(btn => visible(btn) && !btn.closest?.('pre, code'))) {
+          return true;
+        }
       }
-      group=group.parentElement;
+      group = parentCrossingShadow(group);
     }
     return false;
   }
+
   function poll(m) {
-    const route=path();
-    if(m.bound && route!==m.bound)throw Error('分頁切換了對話，請回到原對話後繼續讀回');
-    const users=list(config.user),anchor=users.at(-1);
-    const matched=!!anchor && normal(anchor.innerText).includes(m.job);
-    const answers=list(config.answers);
-    const diagnostic={matched,userCount:users.length,answerCount:answers.length};
-    if(!matched) {
-      if(users.some(el=>normal(el.innerText).includes(m.job)))throw Error('本回合後出現了另一則訊息，請手動接管');
-      return {state:'waiting',reason:'user-message-not-found',diagnostic};
+    const route = path();
+    const isProvisional = p => !p || /\/c\/local[-:%]/i.test(p);
+    if (m.bound && !isProvisional(m.bound) && route !== m.bound) {
+      throw Error('分頁切換了對話，請回到原對話後繼續讀回（原：' + m.bound + '，現：' + (route || '/') + '）');
     }
-    const answer=answers.filter(el=>(anchor.compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)).at(-1);
-    if(!answer)return {state:'waiting',path:route,reason:'response-not-found',diagnostic};
-    const text=answer.innerText.trim();
-    if(first(config.stop))return {state:'generating',path:route,diagnostic};
-    const complete=completed(answer);
-    diagnostic.completionFound=complete;
-    if(text && complete)return {state:'candidate',path:route,text,diagnostic};
-    return {state:'waiting',path:route,reason:'completion-not-found',diagnostic};
+    const users = list(config.user);
+    let anchor = users.at(-1);
+    let anchorMode = 'selector';
+    if (!anchor || !hasJob(anchor, m.job)) {
+      if (users.some(el => hasJob(el, m.job))) throw Error('本回合後出現了另一則訊息，請手動接管');
+      const fallbackAnchor = findUserAnchorByJob(m.job);
+      if (fallbackAnchor) {
+        anchor = fallbackAnchor;
+        anchorMode = 'job-fallback';
+      } else {
+        const rawUserCount = config.user.reduce((sum, s) => sum + query(s).length, 0);
+        const articleCount = query('article').length;
+        const mainHasJob = hasJobInRoots(document.querySelector('main') || document.body, m.job);
+        return {
+          state: 'waiting',
+          path: route,
+          reason: 'user-message-not-found',
+          diagnostic: {
+            phase: 'no-user-anchor',
+            path: route || '/',
+            userCount: users.length,
+            rawUserCount,
+            articleCount,
+            mainHasJob,
+            dom: inspectDom(m.job)
+          }
+        };
+      }
+    }
+    let followingAnswers = list(config.answers).filter(el => isAfter(anchor, el));
+    let answerMode = 'selector';
+    if (!followingAnswers.length) {
+      followingAnswers = findFallbackAnswersAfter(anchor, m.job);
+      answerMode = 'fallback';
+    }
+    const nonEmptyAnswers = followingAnswers.filter(el => extractText(el).length > 0);
+    const answer = nonEmptyAnswers.at(-1) || followingAnswers.at(-1);
+    if (!answer) {
+      if (first(config.stop)) {
+        return {
+          state: 'generating',
+          path: route,
+          diagnostic: {phase: 'generating-no-answer', path: route || '/', anchorMode, userCount: users.length}
+        };
+      }
+      return {
+        state: 'waiting',
+        path: route,
+        reason: 'response-not-found',
+        diagnostic: {phase: 'no-answer', path: route || '/', anchorMode, userCount: users.length, answerCount: 0}
+      };
+    }
+    const text = extractText(answer);
+    if (isStreaming(answer)) {
+      return {
+        state: 'generating',
+        path: route,
+        diagnostic: {phase: 'streaming', path: route || '/', anchorMode, answerMode, textLen: text.length}
+      };
+    }
+    if (!text) {
+      return {
+        state: 'waiting',
+        path: route,
+        reason: 'response-not-found',
+        diagnostic: {phase: 'empty-answer', path: route || '/', anchorMode, answerMode, answerCount: followingAnswers.length}
+      };
+    }
+    const hasComplete = completed(answer, anchor);
+    return {
+      state: 'candidate',
+      path: route,
+      text,
+      completeSignal: hasComplete,
+      reason: hasComplete ? undefined : 'completion-not-found',
+      diagnostic: {
+        phase: hasComplete ? 'candidate-signal' : 'candidate-fallback',
+        path: route || '/',
+        anchorMode,
+        answerMode,
+        textLen: text.length,
+        answerCount: followingAnswers.length,
+        preview: text.slice(0, 24)
+      }
+    };
   }
+
   try {
     let result;
-    if (m.action==='prepare') result=prepare();
-    else if (m.action==='probe') {
-      const found=composer();
-      result={ready:!!found.element,busy:!!first(config.stop),
-        editorSelector:found.selector,ambiguous:!!found.ambiguous};
+    if (m.action === 'prepare') result = prepare();
+    else if (m.action === 'probe') {
+      const found = composer();
+      let diagnostic;
+      if (!found.element) {
+        const editables = query('textarea, [contenteditable], [role="textbox"]')
+          .filter(visible)
+          .slice(0, 6)
+          .map(el => ({
+            tag: el.tagName.toLowerCase(),
+            ce: el.getAttribute?.('contenteditable') ?? undefined,
+            role: el.getAttribute?.('role') || undefined,
+            cls: typeof el.className === 'string' ? el.className.trim().slice(0, 50) : undefined,
+            aria: (el.getAttribute?.('aria-label') || el.getAttribute?.('placeholder') || '').slice(0, 30) || undefined
+          }));
+        diagnostic = {
+          path: location.pathname || '/',
+          title: (document.title || '').slice(0, 40),
+          ambiguous: Boolean(found.ambiguous),
+          selector: found.selector,
+          shadowRoots: Math.max(0, getRoots(document).length - 1),
+          editables
+        };
+      }
+      result = {
+        ready: Boolean(found.element),
+        busy: Boolean(first(config.stop)),
+        editorSelector: found.selector,
+        ambiguous: Boolean(found.ambiguous),
+        diagnostic
+      };
     }
-    else if (m.action==='send') result=await send(m);
-    else if (m.action==='poll') result=poll(m);
-    else if (m.action==='recover') {
-      const latest=list(config.user).at(-1);
-      result={matched:!!latest && normal(latest.innerText).includes(m.job),path:path()};
+    else if (m.action === 'send') result = await send(m);
+    else if (m.action === 'poll') result = poll(m);
+    else if (m.action === 'recover') {
+      const latest = list(config.user).at(-1);
+      const matched = Boolean((latest && hasJob(latest, m.job)) || findUserAnchorByJob(m.job));
+      result = {matched, path: path()};
     }
     else throw Error('未知操作');
-    return {...result,origin:location.origin};
-  } catch(error) {
-    return {error:error.message,origin:location.origin};
+    return {...result, origin: location.origin};
+  } catch (error) {
+    return {error: error.message, origin: location.origin};
   }
 }
-

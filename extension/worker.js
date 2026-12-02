@@ -11,7 +11,9 @@ chrome.action.onClicked.addListener(() => chrome.tabs.create({url:SITE}));
 function dashboard(sender) {
   if (sender.frameId !== 0 || !sender.tab) throw Error('僅接受共鳴主頁的請求');
   const url = new URL(sender.url);
-  if (url.origin !== new URL(SITE).origin || !url.pathname.startsWith(new URL(SITE).pathname)) {
+  const isOfficial = url.origin === new URL(SITE).origin && url.pathname.startsWith(new URL(SITE).pathname);
+  const isLocal = url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+  if (!isOfficial && !isLocal) {
     throw Error('此網站尚未配對');
   }
 }
@@ -24,6 +26,93 @@ function serial(key, action) {
   result.finally(() => { if (locks.get(key) === result) locks.delete(key); }).catch(()=>{});
   return result;
 }
+function isPrivateHost(hostname) {
+  const host = (hostname || '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.local')) return true;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+  if (host === '::1' || host.startsWith('[::1]')) return true;
+  return false;
+}
+function decodeHtmlEntities(text) {
+  return (text || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    });
+}
+function htmlToReadableText(html) {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = decodeHtmlEntities((titleMatch?.[1] || '').replace(/\s+/g, ' ').trim()).slice(0, 120);
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  const raw = bodyMatch ? bodyMatch[1] : html;
+  const cleaned = raw
+    .replace(/<(script|style|noscript|svg|iframe|template)[^>]*>[\s\S]*?<\/\1>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|tr|section|article|blockquote|br|hr)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ');
+  const text = decodeHtmlEntities(cleaned)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim()
+    .slice(0, 12000);
+  return {title, text};
+}
+async function fetchWebpage(rawUrl) {
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { throw Error('網址格式不正確'); }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw Error('僅支援 http / https 網址');
+  if (isPrivateHost(parsed.hostname)) throw Error('不允許擷取本機或內網網址');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(parsed.href, {
+      method: 'GET',
+      credentials: 'omit',
+      redirect: 'follow',
+      signal: controller.signal
+    });
+    if (!res.ok) throw Error('網站回應狀態碼 ' + res.status);
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const raw = (await res.text()).slice(0, 600000);
+    if (contentType.includes('text/html') || /<html|<body/i.test(raw.slice(0, 2000))) {
+      const {title, text} = htmlToReadableText(raw);
+      return {url: res.url || parsed.href, title: title || parsed.hostname, text, fetched: true};
+    }
+    return {
+      url: res.url || parsed.href,
+      title: parsed.hostname,
+      text: raw.trim().slice(0, 12000),
+      fetched: true
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function sanitizeImages(images) {
+  if (!Array.isArray(images) || !images.length) return [];
+  if (images.length > 4) throw Error('單次最多附加 4 張圖片');
+  return images.map((img, index) => {
+    if (!img || typeof img.dataUrl !== 'string' || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(img.dataUrl)) {
+      throw Error('圖片格式不符');
+    }
+    if (img.dataUrl.length > 4 * 1024 * 1024) {
+      throw Error('單張圖片過大，請縮小後再試');
+    }
+    return {
+      name: typeof img.name === 'string' && img.name.trim() ? img.name.trim().slice(0, 100) : 'image-' + (index + 1) + '.png',
+      type: typeof img.type === 'string' && img.type.startsWith('image/') ? img.type : 'image/png',
+      dataUrl: img.dataUrl
+    };
+  });
+}
 async function aiTab(key, ai, open) {
   const saved = await get(key);
   if (saved) {
@@ -33,8 +122,6 @@ async function aiTab(key, ai, open) {
     } catch (error) {
       throw Error('原 AI 分頁已關閉（'+error.message+'），請結束本次後開始新討論');
     }
-    // The session mapping binds this tab to its dashboard. openerTabId is
-    // browser-managed metadata and can change without changing that binding.
     const address = tab.url || tab.pendingUrl;
     if (address && new URL(address).origin !== new URL(urls[ai]).origin) {
       throw Error('AI 分頁目前位於 '+new URL(address).origin+'，請回到 '+urls[ai]);
@@ -48,8 +135,6 @@ async function aiTab(key, ai, open) {
 }
 async function message(tabId, payload, expectedOrigin) {
   try {
-    // Chrome serializes this self-contained function. Each call performs the
-    // operation and returns its result within the same execution context.
     const savedFrame=await get('driver-frame:'+tabId);
     const discovery=['probe','recover'].includes(payload.action);
     const target=discovery ? {tabId,allFrames:true} :
@@ -87,31 +172,34 @@ async function message(tabId, payload, expectedOrigin) {
     throw error;
   }
 }
+const isProvisionalPath = p => !p || /\/c\/local[-:%]/i.test(p);
+
 async function handle(m, sender) {
   dashboard(sender);
   if (m.action === 'hello') return {version:chrome.runtime.getManifest().version,build:'single-execution-diagnostics'};
   if (m.action === 'diagnostics') return {entries:await get('diagnostics:'+sender.tab.id) || []};
+  if (m.action === 'fetchUrl') return fetchWebpage(m.url);
   if (!Object.hasOwn(urls,m.ai) || !/^[\w-]{1,80}$/.test(m.workspace || '')) throw Error('回合參數不符');
   const scope = 'tab:'+sender.tab.id+':'+m.workspace+':'+m.ai;
   return serial(scope,async () => {
     const expectedOrigin = new URL(urls[m.ai]).origin;
-    if(m.action==='poll' && /^[\w-]{1,80}$/.test(m.job || '')) {
-      const previousTab=await get(scope);
-      const jobKey='job:'+sender.tab.id+':'+m.job;
-      const previousJob=await get(jobKey);
-      if(!previousTab || !previousJob) {
-        const tabId=previousTab ?? m.recoveryTabId;
-        if(!Number.isInteger(tabId) || tabId<=0)throw Error('缺少原回合分頁，請手動貼回答案');
-        const tab=await chrome.tabs.get(tabId);
-        const address=tab.url || tab.pendingUrl;
-        if(address && new URL(address).origin!==expectedOrigin)throw Error('原回合分頁已離開官方網站');
-        const proof=await message(tabId,{action:'recover',job:m.job},expectedOrigin);
-        if(!proof.matched)throw Error('原分頁找不到這個回合，已保留暫停狀態');
-        if(previousJob && previousJob.scope!==scope)throw Error('回合歸屬不符');
-        await put(scope,tabId);
-        await put(jobKey,previousJob || {
-          scope,tabId,original:proof.path,bound:proof.path,state:'sent',
-          started:Date.now(),text:'',stableSince:0
+    if (m.action === 'poll' && /^[\w-]{1,80}$/.test(m.job || '')) {
+      const previousTab = await get(scope);
+      const jobKey = 'job:'+sender.tab.id+':'+m.job;
+      const previousJob = await get(jobKey);
+      if (!previousTab || !previousJob) {
+        const tabId = previousTab ?? m.recoveryTabId;
+        if (!Number.isInteger(tabId) || tabId <= 0) throw Error('缺少原回合分頁，請手動貼回答案');
+        const tab = await chrome.tabs.get(tabId);
+        const address = tab.url || tab.pendingUrl;
+        if (address && new URL(address).origin !== expectedOrigin) throw Error('原回合分頁已離開官方網站');
+        const proof = await message(tabId, {action:'recover', job:m.job}, expectedOrigin);
+        if (!proof.matched) throw Error('原分頁找不到這個回合，已保留暫停狀態');
+        if (previousJob && previousJob.scope !== scope) throw Error('回合歸屬不符');
+        await put(scope, tabId);
+        await put(jobKey, previousJob || {
+          scope, tabId, original:proof.path, bound:isProvisionalPath(proof.path) ? '' : proof.path,
+          state:'sent', started:Date.now(), text:'', stableSince:0, lastState:'sent'
         });
       }
     }
@@ -129,22 +217,40 @@ async function handle(m, sender) {
       if (typeof m.prompt !== 'string' || m.prompt.length > 100000 || !m.prompt.includes('〔共鳴回合 '+m.job+'〕')) {
         throw Error('提示詞格式不符');
       }
+      const images = sanitizeImages(m.images);
       const existing = await get(jobKey);
       if (existing) {
         if (existing.tabId !== tab.id || existing.scope !== scope) throw Error('回合歸屬不符');
-        return {state:existing.state};
+        if (existing.state !== 'failed') return {state:existing.state};
       }
       const prepared = await message(tab.id,{action:'prepare'},expectedOrigin);
-      // Persist before invoking the page. A retry of the same job only polls.
-      const job = {scope,tabId:tab.id,original:prepared.path,bound:prepared.path,
-        state:'prepared',started:Date.now(),text:'',stableSince:0};
+      const job = {
+        scope,tabId:tab.id,original:prepared.path,
+        bound:isProvisionalPath(prepared.path) ? '' : prepared.path,
+        state:'prepared',started:Date.now(),text:'',stableSince:0,lastState:'prepared'
+      };
       await put(jobKey,job);
       try {
-        await message(tab.id,{action:'send',job:m.job,prompt:m.prompt},expectedOrigin);
+        try {
+          await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images},expectedOrigin);
+        } catch (firstError) {
+          if (/無法填入提示詞|\[INPUT_VALUE_RESET\]/.test(firstError.message)) {
+            await chrome.tabs.update(tab.id,{active:true});
+            await chrome.windows.update(tab.windowId,{focused:true});
+            await new Promise(resolve=>setTimeout(resolve,350));
+            await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images},expectedOrigin);
+          } else {
+            throw firstError;
+          }
+        }
         job.state='sent';
+        job.error=null;
         await put(jobKey,job);
       } catch(error) {
         job.error=error.message;
+        if (!/\[SUBMIT_UNCONFIRMED\]/.test(error.message)) {
+          job.state='failed';
+        }
         await put(jobKey,job);
         throw error;
       }
@@ -155,19 +261,29 @@ async function handle(m, sender) {
       if (!job || job.scope !== scope || job.tabId !== tab.id) throw Error('原回合連線已遺失，請手動貼回答案');
       if (job.state === 'complete') return {state:'complete',text:job.text};
       const result = await message(tab.id,{action:'poll',job:m.job,bound:job.bound},expectedOrigin);
-      if (result.path && !job.bound) job.bound=result.path;
-      if (result.text !== job.text || result.state !== 'candidate') {
-        job.stableSince=Date.now();
+      if (result.path && !isProvisionalPath(result.path) && isProvisionalPath(job.bound)) {
+        job.bound = result.path;
       }
-      job.text=result.text || '';
-      if (result.state === 'candidate' && job.text && Date.now()-job.stableSince >= 5000) {
+      const now = Date.now();
+      if (result.text !== job.text || result.state !== 'candidate' || job.lastState !== 'candidate' || !job.stableSince) {
+        job.stableSince = now;
+      }
+      job.text = result.text || '';
+      job.lastState = result.state;
+      const requiredStableMs = result.completeSignal ? 3000 : 8000;
+      const stableMs = now - job.stableSince;
+      if (result.state === 'candidate' && job.text && stableMs >= requiredStableMs) {
         job.state='complete';
         await put(jobKey,job);
-        return {state:'complete',text:job.text};
+        return {state:'complete',text:job.text,diagnostic:{...result.diagnostic,stableMs}};
       }
       await put(jobKey,job);
       if (job.error && result.state === 'waiting') throw Error(job.error);
-      return {state:result.state === 'candidate' ? 'waiting' : result.state,reason:result.reason,diagnostic:result.diagnostic};
+      return {
+        state:result.state === 'candidate' ? 'waiting' : result.state,
+        reason:result.reason,
+        diagnostic:{...result.diagnostic,stableMs:result.state === 'candidate' ? stableMs : undefined}
+      };
     }
     throw Error('未知操作');
   });
@@ -184,11 +300,11 @@ async function record(sender, message, started, result, error) {
         version:chrome.runtime.getManifest().version,
         action:message.action,
         ai:Object.hasOwn(urls,message.ai) ? message.ai : null,
-        reason:result?.reason,
-        diagnostic:result?.diagnostic,
         elapsedMs:Date.now()-started,
         editorSelector:message.action==='probe' ? result?.editorSelector : undefined,
         ambiguous:message.action==='probe' ? result?.ambiguous : undefined,
+        reason:result?.reason,
+        diagnostic:result?.diagnostic,
         state:error ? 'error' : result?.state || (result?.ready === false ? 'input-unavailable' : 'ok'),
         error:error ? String(error.message).slice(0,1500) : null
       });
@@ -204,4 +320,3 @@ chrome.runtime.onMessage.addListener((m,sender,reply) => {
   );
   return true;
 });
-
