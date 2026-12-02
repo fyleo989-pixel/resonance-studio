@@ -1,4 +1,4 @@
-'use strict';
+import {runPageAction} from './page-driver.js';
 
 const SITE = 'https://fyleo989-pixel.github.io/resonance-studio/';
 const urls = {
@@ -48,19 +48,11 @@ async function aiTab(key, ai, open) {
 }
 async function message(tabId, payload, expectedOrigin) {
   try {
-    await chrome.scripting.executeScript({
-      target:{tabId},
-      files:['connector.js']
-    });
+    // Chrome serializes this self-contained function. Each call performs the
+    // operation and returns its result within the same execution context.
     const results = await chrome.scripting.executeScript({
-      target:{tabId},
-      func:async request => {
-        const driver = globalThis.__resonancePageDriver;
-        if (!driver || driver.version !== '0.3.2') {
-          return {origin:location.origin,error:'頁面操作程式尚未就緒'};
-        }
-        return driver.handle(request);
-      },
+      target:{tabId,frameIds:[0]},
+      func:runPageAction,
       args:[payload]
     });
     const response = results.find(item=>item.frameId === 0)?.result;

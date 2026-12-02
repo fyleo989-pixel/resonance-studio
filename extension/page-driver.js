@@ -1,5 +1,4 @@
-(() => {
-  if (globalThis.__resonancePageDriver?.version === '0.3.2') return;
+export async function runPageAction(m) {
   const host = location.hostname;
   const configuration = {
     'chatgpt.com': {
@@ -34,7 +33,7 @@
     }
   };
   const config = configuration[host];
-  if (!config) return;
+  if (!config) return {origin:location.origin,error:'目前位於不支援的網站'};
   const normal = text => (text || '').replace(/[\s\u200b]+/g,'');
   const visible = el => el.getClientRects().length>0;
   const first = selectors => selectors.flatMap(s=>[...document.querySelectorAll(s)]).find(visible);
@@ -58,11 +57,8 @@
     if (first(config.stop)) throw Error('這個分頁仍在回答，請等待完成');
     return {path:route};
   }
-  const attempted = new Set();
   async function send(m) {
-    if (attempted.has(m.job)) return {state:'sent'};
     const original=prepare().path, input=first(config.composer);
-    attempted.add(m.job);
     input.focus();
     if (input.tagName === 'TEXTAREA') {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,m.prompt);
@@ -107,20 +103,15 @@
     if (text && completed(answer,anchor)) return {state:'candidate',path:route,text};
     return {state:'waiting',path:route};
   }
-  globalThis.__resonancePageDriver = {
-    version:'0.3.2',
-    async handle(m) {
-      try {
-        let result;
-        if (m.action==='prepare') result=prepare();
-        else if (m.action==='probe') result={ready:!!first(config.composer),busy:!!first(config.stop)};
-        else if (m.action==='send') result=await send(m);
-        else if (m.action==='poll') result=poll(m);
-        else throw Error('未知操作');
-        return {...result,origin:location.origin};
-      } catch(error) {
-        return {error:error.message,origin:location.origin};
-      }
-    }
-  };
-})();
+  try {
+    let result;
+    if (m.action==='prepare') result=prepare();
+    else if (m.action==='probe') result={ready:!!first(config.composer),busy:!!first(config.stop)};
+    else if (m.action==='send') result=await send(m);
+    else if (m.action==='poll') result=poll(m);
+    else throw Error('未知操作');
+    return {...result,origin:location.origin};
+  } catch(error) {
+    return {error:error.message,origin:location.origin};
+  }
+}

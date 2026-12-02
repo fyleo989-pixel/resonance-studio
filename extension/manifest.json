@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "共鳴 Web 連接器",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "將共鳴網站的回合送至 ChatGPT、Claude、Gemini，並收回回答。",
   "permissions": [
     "storage",
@@ -14,7 +14,8 @@
     "https://fyleo989-pixel.github.io/resonance-studio/*"
   ],
   "background": {
-    "service_worker": "worker.js"
+    "service_worker": "worker.js",
+    "type": "module"
   },
   "action": {
     "default_title": "開啟共鳴網站"

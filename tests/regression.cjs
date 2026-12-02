@@ -30,7 +30,7 @@ async function appHarness({flow='return',restore=null,stopOnSend=false}={}) {
     const respond=result=>listeners.message({source:context.window,origin:context.location.origin,
       data:{channel:'resonance:response',id:message.id,result}});
     let result;
-    if(message.action==='hello')result={version:'0.3.2'};
+    if(message.action==='hello')result={version:'0.3.3'};
     if(message.action==='open')result={tabId:1};
     if(message.action==='probe')result={ready:true,busy:false};
     if(message.action==='send') {
@@ -94,8 +94,13 @@ function connectorHarness(host) {
     id:'extension',onMessage:{addListener:fn=>handler=fn}
   }},console};
   vm.createContext(context);
-  vm.runInContext(source('extension/connector.js'),context);
-  const call=m=>context.__resonancePageDriver.handle(m);
+  vm.runInContext(source('extension/page-driver.js').replace('export ',''),context);
+  // Match executeScript's function serialization into a fresh isolated context.
+  const call=m=>{
+    const isolated={...context,request:m};
+    vm.createContext(isolated);
+    return vm.runInContext('('+context.runPageAction.toString()+')(request)',isolated);
+  };
   function user(text) {return {innerText:text,getClientRects:()=>[1],compareDocumentPosition:()=>4};}
   function answer(text,copy=true) {return {innerText:text,getClientRects:()=>[1],
     contains:()=>false,querySelector:()=>copy?{}:null,parentElement:null};}
@@ -106,9 +111,6 @@ async function connectorTests() {
     const h=connectorHarness(host);
     const request={action:'send',job:'send-test',prompt:'〔共鳴回合 send-test〕 test'};
     assert.equal((await h.call(request)).state,'sent');
-    // Re-injection keeps the driver and its deduplication ledger.
-    vm.runInContext(source('extension/connector.js'),h.context);
-    await h.call(request);
     assert.equal(h.fixture.clicks,1);
 
     h.fixture.users=[h.user('〔共鳴回合 marker〕 question')];
@@ -134,7 +136,7 @@ async function workerTests() {
   const sender={frameId:0,url:'https://fyleo989-pixel.github.io/resonance-studio/',tab:{id:42}};
   const chrome={
     action:{onClicked:{addListener(){}}},
-    runtime:{getManifest:()=>({version:'0.3.2'}),onMessage:{addListener:fn=>handler=fn}},
+    runtime:{getManifest:()=>({version:'0.3.3'}),onMessage:{addListener:fn=>handler=fn}},
     windows:{update:async()=>{}},
     scripting:{executeScript:async options=>{
       if(options.files) return [{frameId:0}];
@@ -156,8 +158,8 @@ async function workerTests() {
 
     }
   };
-  const context={chrome,URL,console,Date:class extends Date{static now(){return clock;}}};
-  vm.createContext(context);vm.runInContext(source('extension/worker.js'),context);
+  const context={runPageAction:()=>{},chrome,URL,console,Date:class extends Date{static now(){return clock;}}};
+  vm.createContext(context);vm.runInContext(source('extension/worker.js').replace("import {runPageAction} from './page-driver.js';","'use strict';"),context);
   const call=(m,s=sender)=>new Promise(resolve=>handler(m,s,resolve));
   const params={ai:'ChatGPT',workspace:'workspace'};
   await call({action:'open',...params});
@@ -170,7 +172,7 @@ async function workerTests() {
   assert.match((await call({action:'hello'},{...sender,url:'https://evil.example/'})).error,/配對/);
   assert.match((await call({action:'poll',...params,job:'job'},{...sender,tab:{id:43}})).error,/原 AI 分頁/);
   // A new service worker can retrieve a completed job from session storage.
-  vm.runInContext(source('extension/worker.js').replace("'use strict';","(()=>{")+ '\n})();',vm.createContext({...context}));
+  vm.runInContext(source('extension/worker.js').replace("import {runPageAction} from './page-driver.js';","'use strict';").replace("'use strict';","(()=>{")+ '\n})();',vm.createContext({...context}));
   assert.equal((await call({action:'poll',...params,job:'job'})).result.text,'complete answer');
 }
 (async()=>{
