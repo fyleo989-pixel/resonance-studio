@@ -6,7 +6,7 @@
     if (event.source !== window || event.origin !== location.origin ||
         m?.channel !== 'resonance:request' || !actions.has(m.action) ||
         typeof m.id !== 'string' || m.id.length > 80) return;
-    const request = {action:m.action,ai:m.ai,workspace:m.workspace,job:m.job,prompt:m.prompt};
+    const request = {action:m.action,ai:m.ai,workspace:m.workspace,job:m.job,prompt:m.prompt,recoveryTabId:m.recoveryTabId};
     try {
       const result = await chrome.runtime.sendMessage(request);
       window.postMessage({channel:'resonance:response',id:m.id,

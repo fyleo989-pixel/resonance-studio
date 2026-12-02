@@ -30,7 +30,7 @@ async function appHarness({flow='return',restore=null,stopOnSend=false}={}) {
     const respond=result=>listeners.message({source:context.window,origin:context.location.origin,
       data:{channel:'resonance:response',id:message.id,result}});
     let result;
-    if(message.action==='hello')result={version:'0.3.7'};
+    if(message.action==='hello')result={version:'0.3.8'};
     if(message.action==='open')result={tabId:1};
     if(message.action==='probe')result={ready:true,busy:false};
     if(message.action==='send') {
@@ -130,7 +130,7 @@ function connectorHarness(host) {
   };
   function user(text) {return {innerText:text,getClientRects:()=>[1],compareDocumentPosition:()=>4};}
   function answer(text,copy=true) {return {innerText:text,getClientRects:()=>[1],
-    contains:()=>false,querySelector:()=>copy?{}:null,parentElement:null};}
+    contains:()=>false,querySelectorAll:()=>copy?[{}]:[],compareDocumentPosition:()=>4,parentElement:null};}
   return {call,fixture,page,user,answer,context,button,get input(){return input;}};
 }
 async function connectorTests() {
@@ -177,6 +177,23 @@ async function connectorTests() {
     assert.equal((await fallback.call({action:'probe'})).ready,true);
     assert.equal((await fallback.call({action:'send',job:'fallback',prompt:'TEST'})).state,'sent');
   }
+  const shared=connectorHarness('chatgpt.com');
+  shared.fixture.users=[shared.user('〔共鳴回合 shared〕')];
+  shared.page.pathname='/c/shared';
+  const answer=shared.answer('COMPLETE',false);
+  const earlierCopy={},currentCopy={};
+  let controls=[earlierCopy,currentCopy];
+  answer.compareDocumentPosition=control=>control===earlierCopy?2:4;
+  answer.parentElement={
+    contains:()=>true,querySelectorAll:()=>controls,parentElement:null
+  };
+  shared.fixture.answers=[answer];
+  assert.equal((await shared.call({action:'poll',job:'shared'})).state,'candidate');
+  controls=[earlierCopy];
+  const waiting=await shared.call({action:'poll',job:'shared'});
+  assert.equal(waiting.reason,'completion-not-found');
+  assert.equal((await shared.call({action:'recover',job:'shared'})).matched,true);
+  assert.equal((await shared.call({action:'recover',job:'different'})).matched,false);
   const ambiguous=connectorHarness('chatgpt.com');
   ambiguous.fixture.ambiguous=true;
   const probe=await ambiguous.call({action:'probe'});
@@ -208,12 +225,13 @@ async function connectorTests() {
 async function workerTests() {
   const session={},tabs={},sent=[];
   let missingResults=false;
+  let recoveryMatches=true;
   const targets=[];
   let handler,clock=10000;
   const sender={frameId:0,url:'https://fyleo989-pixel.github.io/resonance-studio/',tab:{id:42}};
   const chrome={
     action:{onClicked:{addListener(){}}},
-    runtime:{getManifest:()=>({version:'0.3.7'}),onMessage:{addListener:fn=>handler=fn}},
+    runtime:{getManifest:()=>({version:'0.3.8'}),onMessage:{addListener:fn=>handler=fn}},
     windows:{update:async()=>{}},
     scripting:{executeScript:async options=>{
       if(missingResults)return [];
@@ -222,6 +240,7 @@ async function workerTests() {
       const m=options.args[0];
       sent.push(m);
       let result={ready:true,origin:'https://chatgpt.com'};
+      if(m.action==='recover')result={matched:recoveryMatches,path:'/c/new',origin:'https://chatgpt.com'};
       if(m.action==='prepare')result={path:'',origin:'https://chatgpt.com'};
       if(m.action==='send')result={state:'sent',origin:'https://chatgpt.com'};
       if(m.action==='poll')result={state:'candidate',path:'/c/new',text:'complete answer',origin:'https://chatgpt.com'};
@@ -255,10 +274,22 @@ async function workerTests() {
   clock+=6000;
   assert.equal((await call({action:'poll',...params,job:'job'})).result.state,'complete');
   assert.match((await call({action:'hello'},{...sender,url:'https://evil.example/'})).error,/配對/);
-  assert.match((await call({action:'poll',...params,job:'job'},{...sender,tab:{id:43}})).error,/原 AI 分頁/);
+  assert.match((await call({action:'poll',...params,job:'job'},{...sender,tab:{id:43}})).error,/分頁/);
   // A new service worker can retrieve a completed job from session storage.
   vm.runInContext(source('extension/worker.js').replace("import {runPageAction} from './page-driver.js';","'use strict';").replace("'use strict';","(()=>{")+ '\n})();',vm.createContext({...context}));
   assert.equal((await call({action:'poll',...params,job:'job'})).result.text,'complete answer');
+  const sendsBeforeRecovery=sent.filter(m=>m.action==='send').length;
+  for(const key of Object.keys(session))delete session[key];
+  await call({action:'poll',...params,job:'job',recoveryTabId:100});
+  clock+=6000;
+  const recovered=await call({action:'poll',...params,job:'job',recoveryTabId:100});
+  assert.equal(recovered.result.text,'complete answer');
+  assert.equal(sent.filter(m=>m.action==='send').length,sendsBeforeRecovery);
+  for(const key of Object.keys(session))delete session[key];
+  recoveryMatches=false;
+  assert.match((await call({action:'poll',...params,job:'other',recoveryTabId:100})).error,/找不到這個回合/);
+  assert.equal(session['tab:42:workspace:ChatGPT'],undefined);
+  await call({action:'open',...params});
   missingResults=true;
   assert.match((await call({action:'probe',...params})).error,/SCRIPT_RESULT_MISSING/);
   const diagnostic=(await call({action:'diagnostics'})).result.entries;

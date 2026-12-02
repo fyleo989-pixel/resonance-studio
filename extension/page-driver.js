@@ -14,7 +14,7 @@ export async function runPageAction(m) {
         'main textarea'
       ],
       user:['[data-message-author-role="user"]'],
-      answers:['[data-message-author-role="assistant"]'],
+      answers:['[data-message-author-role="assistant"]','[data-testid="assistant-message"]','[data-role="assistant"]'],
       send:['button[data-testid="send-button"]','#composer-submit-button',
         'button[aria-label="Send prompt"]','button[aria-label="Send message"]',
         'button[aria-label="傳送提示"]','button[aria-label="傳送訊息"]',
@@ -25,7 +25,7 @@ export async function runPageAction(m) {
         'button[data-testid="composer-send-button"]'],
       stop:['button[data-testid="stop-button"]','button[aria-label="Stop generating"]','button[aria-label*="停止"]'],
       complete:['button[data-testid="copy-turn-action-button"]','button[aria-label*="Copy" i]','button[aria-label*="複製"]'],
-      conversation:/^\/c\/[\w-]+$/,
+      conversation:/^(?:\/g\/[^/]+)?\/c\/[\w-]+$/,
       landing:/^\/?$/
     },
     'claude.ai': {
@@ -164,29 +164,36 @@ export async function runPageAction(m) {
     return confirmSubmitted(m);
   }
 
-  function completed(answer, anchor) {
+  function completed(answer) {
     let group=answer;
-    while (group && group !== document.body && !group.contains(anchor)) {
-      if (config.complete.some(s=>group.querySelector(s))) return true;
+    while(group && group!==document.body) {
+      const controls=group.querySelectorAll(config.complete.join(','));
+      for(const control of controls) {
+        if(answer.compareDocumentPosition(control)&Node.DOCUMENT_POSITION_FOLLOWING)return true;
+      }
       group=group.parentElement;
     }
     return false;
   }
   function poll(m) {
     const route=path();
-    if (m.bound && route !== m.bound) throw Error('分頁切換了對話，請回到原對話後繼續讀回');
-    const users=list(config.user), anchor=users.at(-1);
-    if (!anchor || !normal(anchor.innerText).includes(m.job)) {
-      if (users.some(el=>normal(el.innerText).includes(m.job))) throw Error('本回合後出現了另一則訊息，請手動接管');
-      return {state:'waiting'};
-    }
+    if(m.bound && route!==m.bound)throw Error('分頁切換了對話，請回到原對話後繼續讀回');
+    const users=list(config.user),anchor=users.at(-1);
+    const matched=!!anchor && normal(anchor.innerText).includes(m.job);
     const answers=list(config.answers);
+    const diagnostic={matched,userCount:users.length,answerCount:answers.length};
+    if(!matched) {
+      if(users.some(el=>normal(el.innerText).includes(m.job)))throw Error('本回合後出現了另一則訊息，請手動接管');
+      return {state:'waiting',reason:'user-message-not-found',diagnostic};
+    }
     const answer=answers.filter(el=>(anchor.compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)).at(-1);
-    if (!answer) return {state:'waiting',path:route};
+    if(!answer)return {state:'waiting',path:route,reason:'response-not-found',diagnostic};
     const text=answer.innerText.trim();
-    if (first(config.stop)) return {state:'generating',path:route};
-    if (text && completed(answer,anchor)) return {state:'candidate',path:route,text};
-    return {state:'waiting',path:route};
+    if(first(config.stop))return {state:'generating',path:route,diagnostic};
+    const complete=completed(answer);
+    diagnostic.completionFound=complete;
+    if(text && complete)return {state:'candidate',path:route,text,diagnostic};
+    return {state:'waiting',path:route,reason:'completion-not-found',diagnostic};
   }
   try {
     let result;
@@ -198,6 +205,10 @@ export async function runPageAction(m) {
     }
     else if (m.action==='send') result=await send(m);
     else if (m.action==='poll') result=poll(m);
+    else if (m.action==='recover') {
+      const latest=list(config.user).at(-1);
+      result={matched:!!latest && normal(latest.innerText).includes(m.job),path:path()};
+    }
     else throw Error('未知操作');
     return {...result,origin:location.origin};
   } catch(error) {

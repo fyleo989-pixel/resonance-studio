@@ -19,7 +19,7 @@ async function refreshDiagnostics() {
   try {
     const result=await rpc('diagnostics',{},4000);
     $('diagnosticLog').textContent=JSON.stringify({
-      website:'0.3.7',steps:localDiagnostics,connector:result.entries
+      website:'0.3.8',steps:localDiagnostics,connector:result.entries
     },null,2);
   } catch(error) {
     logStep({action:'diagnostics',error:error.message});
@@ -94,6 +94,7 @@ window.addEventListener('message', event => {
   if (action !== 'diagnostics') logStep({
     action,ai,elapsedMs:Date.now()-started,
     state:message.error?'error':message.result?.ready===false?'input-unavailable':message.result?.state || 'ok',
+    reason:message.result?.reason,diagnostic:message.result?.diagnostic,
     error:message.error || undefined
   });
   if (message.error) reject(Error(message.error));
@@ -104,18 +105,21 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.3.7，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.3.8，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action,ai:extra.ai,started:Date.now()});
-    window.postMessage({channel:'resonance:request', id, action, ...extra}, location.origin);
+    window.postMessage({
+      channel:'resonance:request',id,action,...extra,
+      recoveryTabId:action==='poll'?data.run?.tabs?.[extra.ai]:undefined
+    },location.origin);
   });
 }
 async function check() {
   $('connection').textContent = '正在檢查連接器…';
   try {
     const result = await rpc('hello', {}, 2500);
-    connection = ['0.3.3','0.3.4','0.3.5','0.3.6','0.3.7'].includes(result.version);
-    $('connection').textContent = connection ? 'Edge 連接器 v'+result.version+' 已連線' : '請更新 Edge 連接器至 v0.3.7';
+    connection = ['0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8'].includes(result.version);
+    $('connection').textContent = connection ? 'Edge 連接器 v'+result.version+' 已連線' : '請更新 Edge 連接器至 v0.3.8';
   } catch {
     connection = false;
     $('connection').textContent = '連接器未連線 · 可從左側下載安裝';
@@ -282,6 +286,11 @@ async function processRun() {
           collect(result.text,'自動讀回');
           break;
         }
+        if(result.reason)status(turn.ai+' · '+({
+          'user-message-not-found':'尚未辨識本回合訊息',
+          'response-not-found':'已辨識提問，正在尋找回答',
+          'completion-not-found':'已找到回答，正在確認完成狀態'
+        }[result.reason] || result.reason));
         await sleep(1800);
       }
       if (active() && run.current === turn) throw Error('等待回答逾時，可繼續讀回或手動貼回');

@@ -51,7 +51,8 @@ async function message(tabId, payload, expectedOrigin) {
     // Chrome serializes this self-contained function. Each call performs the
     // operation and returns its result within the same execution context.
     const savedFrame=await get('driver-frame:'+tabId);
-    const target=payload.action==='probe' ? {tabId,allFrames:true} :
+    const discovery=['probe','recover'].includes(payload.action);
+    const target=discovery ? {tabId,allFrames:true} :
       {tabId,frameIds:[savedFrame ?? 0]};
     const results = await chrome.scripting.executeScript({
       target,
@@ -60,8 +61,8 @@ async function message(tabId, payload, expectedOrigin) {
     });
     const eligible=results.filter(item=>item.result?.origin===expectedOrigin);
     let selected;
-    if(payload.action==='probe') {
-      const ready=eligible.filter(item=>item.result.ready);
+    if(discovery) {
+      const ready=eligible.filter(item=>payload.action==='recover'?item.result.matched:item.result.ready);
       if(ready.length>1)throw Error('偵測到多個輸入框框架，請只保留一個聊天輸入畫面');
       selected=ready[0] || eligible.find(item=>item.frameId===0) || eligible[0];
       if(ready.length===1)await put('driver-frame:'+tabId,selected.frameId);
@@ -93,8 +94,28 @@ async function handle(m, sender) {
   if (!Object.hasOwn(urls,m.ai) || !/^[\w-]{1,80}$/.test(m.workspace || '')) throw Error('回合參數不符');
   const scope = 'tab:'+sender.tab.id+':'+m.workspace+':'+m.ai;
   return serial(scope,async () => {
-    const tab = await aiTab(scope,m.ai,m.action === 'open');
     const expectedOrigin = new URL(urls[m.ai]).origin;
+    if(m.action==='poll' && /^[\w-]{1,80}$/.test(m.job || '')) {
+      const previousTab=await get(scope);
+      const jobKey='job:'+sender.tab.id+':'+m.job;
+      const previousJob=await get(jobKey);
+      if(!previousTab || !previousJob) {
+        const tabId=previousTab ?? m.recoveryTabId;
+        if(!Number.isInteger(tabId) || tabId<=0)throw Error('缺少原回合分頁，請手動貼回答案');
+        const tab=await chrome.tabs.get(tabId);
+        const address=tab.url || tab.pendingUrl;
+        if(address && new URL(address).origin!==expectedOrigin)throw Error('原回合分頁已離開官方網站');
+        const proof=await message(tabId,{action:'recover',job:m.job},expectedOrigin);
+        if(!proof.matched)throw Error('原分頁找不到這個回合，已保留暫停狀態');
+        if(previousJob && previousJob.scope!==scope)throw Error('回合歸屬不符');
+        await put(scope,tabId);
+        await put(jobKey,previousJob || {
+          scope,tabId,original:proof.path,bound:proof.path,state:'sent',
+          started:Date.now(),text:'',stableSince:0
+        });
+      }
+    }
+    const tab = await aiTab(scope,m.ai,m.action === 'open');
     if (m.action === 'open') return {tabId:tab.id};
     if (m.action === 'focus') {
       await chrome.tabs.update(tab.id,{active:true});
@@ -146,7 +167,7 @@ async function handle(m, sender) {
       }
       await put(jobKey,job);
       if (job.error && result.state === 'waiting') throw Error(job.error);
-      return {state:result.state === 'candidate' ? 'waiting' : result.state};
+      return {state:result.state === 'candidate' ? 'waiting' : result.state,reason:result.reason,diagnostic:result.diagnostic};
     }
     throw Error('未知操作');
   });
@@ -163,6 +184,8 @@ async function record(sender, message, started, result, error) {
         version:chrome.runtime.getManifest().version,
         action:message.action,
         ai:Object.hasOwn(urls,message.ai) ? message.ai : null,
+        reason:result?.reason,
+        diagnostic:result?.diagnostic,
         elapsedMs:Date.now()-started,
         editorSelector:message.action==='probe' ? result?.editorSelector : undefined,
         ambiguous:message.action==='probe' ? result?.ambiguous : undefined,

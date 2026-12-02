@@ -1,4 +1,4 @@
-# 共鳴 Resonance Studio Web 0.3.7
+# 共鳴 Resonance Studio Web 0.3.8
 
 GitHub Pages 網站搭配 Edge Manifest V3 連接器。支援 ChatGPT、Claude、Gemini，從網站提出問題，依序送出並收回答案。
 
@@ -35,7 +35,7 @@ https://fyleo989-pixel.github.io/resonance-studio/
 
 ## 資料
 
-討論與回合進度保存在共鳴網站的 localStorage。舊版 Web v0.1/v0.2 的 JSON 備份可匯入。GitHub 提供靜態檔案。連接器將使用者選定的問題、背景與相關討論傳至所選 AI 官方分頁。重新整理網站後可查詢原回合，整個瀏覽器重新啟動會清除連接器的 session 任務，可手動貼回該回合。
+討論與回合進度保存在共鳴網站的 localStorage。舊版 Web v0.1/v0.2 的 JSON 備份可匯入。GitHub 提供靜態檔案。連接器將使用者選定的問題、背景與相關討論傳至所選 AI 官方分頁。重新整理網站後可查詢原回合，連接器更新或 session 任務清除後，可按繼續讀回，使用原分頁與本回合識別碼接回。分頁已關閉或識別碼不符時，可手動貼回。
 
 ## 驗證與打包
 
