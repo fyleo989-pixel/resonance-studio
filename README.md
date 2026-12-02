@@ -1,4 +1,4 @@
-# 共鳴 Resonance Studio Web 0.3.3
+# 共鳴 Resonance Studio Web 0.3.4
 
 GitHub Pages 網站搭配 Edge Manifest V3 連接器。支援 ChatGPT、Claude、Gemini，從網站提出問題，依序送出並收回答案。
 

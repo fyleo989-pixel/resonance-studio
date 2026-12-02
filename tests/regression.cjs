@@ -30,7 +30,7 @@ async function appHarness({flow='return',restore=null,stopOnSend=false}={}) {
     const respond=result=>listeners.message({source:context.window,origin:context.location.origin,
       data:{channel:'resonance:response',id:message.id,result}});
     let result;
-    if(message.action==='hello')result={version:'0.3.3'};
+    if(message.action==='hello')result={version:'0.3.4'};
     if(message.action==='open')result={tabId:1};
     if(message.action==='probe')result={ready:true,busy:false};
     if(message.action==='send') {
@@ -132,13 +132,15 @@ async function connectorTests() {
 }
 async function workerTests() {
   const session={},tabs={},sent=[];
+  let missingResults=false;
   let handler,clock=10000;
   const sender={frameId:0,url:'https://fyleo989-pixel.github.io/resonance-studio/',tab:{id:42}};
   const chrome={
     action:{onClicked:{addListener(){}}},
-    runtime:{getManifest:()=>({version:'0.3.3'}),onMessage:{addListener:fn=>handler=fn}},
+    runtime:{getManifest:()=>({version:'0.3.4'}),onMessage:{addListener:fn=>handler=fn}},
     windows:{update:async()=>{}},
     scripting:{executeScript:async options=>{
+      if(missingResults)return [];
       if(options.files) return [{frameId:0}];
       const m=options.args[0];
       sent.push(m);
@@ -174,6 +176,12 @@ async function workerTests() {
   // A new service worker can retrieve a completed job from session storage.
   vm.runInContext(source('extension/worker.js').replace("import {runPageAction} from './page-driver.js';","'use strict';").replace("'use strict';","(()=>{")+ '\n})();',vm.createContext({...context}));
   assert.equal((await call({action:'poll',...params,job:'job'})).result.text,'complete answer');
+  missingResults=true;
+  assert.match((await call({action:'probe',...params})).error,/SCRIPT_RESULT_MISSING/);
+  const diagnostic=(await call({action:'diagnostics'})).result.entries;
+  assert.ok(diagnostic.some(entry=>entry.error?.includes('SCRIPT_RESULT_MISSING')));
+  assert.ok(!JSON.stringify(diagnostic).includes('〔共鳴回合'));
+
 }
 (async()=>{
   await appTests();

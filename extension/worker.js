@@ -56,7 +56,15 @@ async function message(tabId, payload, expectedOrigin) {
       args:[payload]
     });
     const response = results.find(item=>item.frameId === 0)?.result;
-    if (!response) throw Error('頁面操作沒有回傳結果，請確認官方分頁已完成載入');
+    if (!response) {
+      const frames = Array.isArray(results) ? results.map(item=>({
+        frameId:item.frameId ?? null,
+        keys:Object.keys(item),
+        resultType:typeof item.result,
+        error:item.error ? String(item.error.message || item.error).slice(0,200) : null
+      })) : {type:typeof results};
+      throw Error('[SCRIPT_RESULT_MISSING] '+JSON.stringify(frames));
+    }
     if (response.origin !== expectedOrigin) throw Error('AI 分頁已離開預期的官方網站');
     if (response.error) throw Error(response.error);
     return response;
@@ -69,7 +77,8 @@ async function message(tabId, payload, expectedOrigin) {
 }
 async function handle(m, sender) {
   dashboard(sender);
-  if (m.action === 'hello') return {version:chrome.runtime.getManifest().version};
+  if (m.action === 'hello') return {version:chrome.runtime.getManifest().version,build:'single-execution-diagnostics'};
+  if (m.action === 'diagnostics') return {entries:await get('diagnostics:'+sender.tab.id) || []};
   if (!Object.hasOwn(urls,m.ai) || !/^[\w-]{1,80}$/.test(m.workspace || '')) throw Error('回合參數不符');
   const scope = 'tab:'+sender.tab.id+':'+m.workspace+':'+m.ai;
   return serial(scope,async () => {
@@ -131,7 +140,31 @@ async function handle(m, sender) {
     throw Error('未知操作');
   });
 }
+async function record(sender, message, started, result, error) {
+  if (message.action === 'diagnostics') return;
+  try {
+    dashboard(sender);
+    const key='diagnostics:'+sender.tab.id;
+    await serial(key,async()=>{
+      const entries=await get(key) || [];
+      entries.push({
+        time:new Date().toISOString(),
+        version:chrome.runtime.getManifest().version,
+        action:message.action,
+        ai:Object.hasOwn(urls,message.ai) ? message.ai : null,
+        elapsedMs:Date.now()-started,
+        state:error ? 'error' : result?.state || (result?.ready === false ? 'input-unavailable' : 'ok'),
+        error:error ? String(error.message).slice(0,1500) : null
+      });
+      await put(key,entries.slice(-50));
+    });
+  } catch {}
+}
 chrome.runtime.onMessage.addListener((m,sender,reply) => {
-  handle(m,sender).then(result=>reply({result}),error=>reply({error:error.message}));
+  const started=Date.now();
+  handle(m,sender).then(
+    async result=>{await record(sender,m,started,result,null);reply({result});},
+    async error=>{await record(sender,m,started,null,error);reply({error:error.message});}
+  );
   return true;
 });

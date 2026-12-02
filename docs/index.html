@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.3.3">
+<link rel="stylesheet" href="style.css?v=0.3.4">
 </head>
 <body>
 <div class="layout">
@@ -18,15 +18,21 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.3.3" download>下載 Edge 連接器 v0.3.3</a>
+<a href="connector.zip?v=0.3.4" download>下載 Edge 連接器 v0.3.4</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.3.3</small>
+<small>共鳴 Web · v0.3.4</small>
 </div>
 </aside>
 <main>
 <header><h1 id="roomName">新討論室</h1><button id="togglePanel" class="secondary">討論設定</button></header>
 <div class="statusbar"><span class="dot"></span><span id="connection">正在檢查連接器…</span><button id="check" class="secondary">重新檢查</button></div>
 <div class="statusbar"><span id="status" role="status">準備開始</span><span id="roundLabel"></span></div>
+<details id="diagnostics" class="diagnostics">
+<summary>連線診斷</summary>
+<p>自動記錄各步驟與錯誤。這裡會顯示連接器版本、執行時間及回傳格式。</p>
+<button id="refreshDiagnostics" class="secondary">更新診斷</button>
+<pre id="diagnosticLog" aria-live="polite">尚無執行紀錄</pre>
+</details>
 <div id="messages" class="messages" aria-live="polite"></div>
 <section id="manual" class="manual" hidden>
 <div class="manual-head"><strong id="manualTitle">手動接管</strong><button id="visit" class="secondary">前往 AI 分頁</button></div>
@@ -70,6 +76,6 @@
 <a href="setup.html">安裝與使用說明</a>
 </aside>
 </div>
-<script src="app.js?v=0.3.3"></script>
+<script src="app.js?v=0.3.4"></script>
 </body>
 </html>

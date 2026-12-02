@@ -4,6 +4,28 @@ const $ = id => document.getElementById(id);
 const providers = ['ChatGPT', 'Claude', 'Gemini'];
 const key = 'resonance-pages-v1';
 const pending = new Map();
+let localDiagnostics=[];
+try {
+  const previous=JSON.parse(localStorage.getItem('resonance-diagnostics-v1'));
+  if(Array.isArray(previous))localDiagnostics=previous.slice(-30);
+} catch {}
+function logStep(entry) {
+  localDiagnostics.push({...entry,time:new Date().toISOString()});
+  localDiagnostics.splice(0,Math.max(0,localDiagnostics.length-30));
+  try {localStorage.setItem('resonance-diagnostics-v1',JSON.stringify(localDiagnostics));} catch {}
+  $('diagnosticLog').textContent=localDiagnostics.map(e=>JSON.stringify(e)).join('\n');
+}
+async function refreshDiagnostics() {
+  try {
+    const result=await rpc('diagnostics',{},4000);
+    $('diagnosticLog').textContent=JSON.stringify({
+      website:'0.3.4',steps:localDiagnostics,connector:result.entries
+    },null,2);
+  } catch(error) {
+    logStep({action:'diagnostics',error:error.message});
+  }
+}
+
 let connection = false;
 let working = false;
 let execution = 0;
@@ -66,9 +88,14 @@ window.addEventListener('message', event => {
   if (event.source !== window || event.origin !== location.origin) return;
   const message = event.data;
   if (message?.channel !== 'resonance:response' || !pending.has(message.id)) return;
-  const {resolve, reject, timeout} = pending.get(message.id);
+  const {resolve, reject, timeout, action, ai, started} = pending.get(message.id);
   clearTimeout(timeout);
   pending.delete(message.id);
+  if (action !== 'diagnostics') logStep({
+    action,ai,elapsedMs:Date.now()-started,
+    state:message.error?'error':message.result?.state || 'ok',
+    error:message.error || undefined
+  });
   if (message.error) reject(Error(message.error));
   else resolve(message.result);
 });
@@ -77,9 +104,9 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.3.3，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.3.4，並重新整理共鳴網站。'));
     }, timeoutMs);
-    pending.set(id, {resolve, reject, timeout});
+    pending.set(id, {resolve, reject, timeout, action,ai:extra.ai,started:Date.now()});
     window.postMessage({channel:'resonance:request', id, action, ...extra}, location.origin);
   });
 }
@@ -87,8 +114,8 @@ async function check() {
   $('connection').textContent = '正在檢查連接器…';
   try {
     const result = await rpc('hello', {}, 2500);
-    connection = result.version === '0.3.3';
-    $('connection').textContent = connection ? 'Edge 連接器 v0.3.3 已連線' : '請更新 Edge 連接器至 v0.3.3';
+    connection = ['0.3.3','0.3.4'].includes(result.version);
+    $('connection').textContent = connection ? 'Edge 連接器 v'+result.version+' 已連線' : '請更新 Edge 連接器至 v0.3.4';
   } catch {
     connection = false;
     $('connection').textContent = '連接器未連線 · 可從左側下載安裝';
@@ -266,7 +293,9 @@ async function processRun() {
     if (active()) {
       run.paused = true;
       status('已暫停 · '+error.message);
-      showManual(error.message+'。請查看 AI 分頁，確認已送出的回答。');
+      showManual(error.message+'。下方連線診斷已記錄失敗步驟。');
+      $('diagnostics').open=true;
+      refreshDiagnostics();
     }
   } finally {
     if (execution === token) {
@@ -328,6 +357,7 @@ $('copyPrompt').onclick = async () => {
   catch { $('promptPreview').select(); status('請按 Ctrl+C 複製'); }
 };
 $('check').onclick = check;
+$('refreshDiagnostics').onclick=refreshDiagnostics;
 $('newRoom').onclick = () => { const r = fresh(); data.rooms.push(r); data.active=r.id; save(); render(); };
 $('theme').onclick = () => { data.theme=data.theme==='light'?'dark':'light'; save(); render(); };
 $('togglePanel').onclick = () => {
