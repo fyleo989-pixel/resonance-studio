@@ -30,7 +30,7 @@ async function appHarness({flow='return',restore=null,stopOnSend=false}={}) {
     const respond=result=>listeners.message({source:context.window,origin:context.location.origin,
       data:{channel:'resonance:response',id:message.id,result}});
     let result;
-    if(message.action==='hello')result={version:'0.3.1'};
+    if(message.action==='hello')result={version:'0.3.2'};
     if(message.action==='open')result={tabId:1};
     if(message.action==='probe')result={ready:true,busy:false};
     if(message.action==='send') {
@@ -76,31 +76,41 @@ async function appTests() {
 }
 function connectorHarness(host) {
   let handler;
-  const fixture={users:[],answers:[],busy:false};
-  const page={hostname:host,pathname:host==='chatgpt.com'?'/':host==='claude.ai'?'/new':'/app'};
-  const input={getClientRects:()=>[1]};
+  const fixture={users:[],answers:[],busy:false,clicks:0};
+  const page={hostname:host,origin:'https://'+host,pathname:host==='chatgpt.com'?'/':host==='claude.ai'?'/new':'/app'};
+  const input={getClientRects:()=>[1],innerText:'',isConnected:true,focus(){}};
+  const button={getClientRects:()=>[1],disabled:false,getAttribute:()=>null,click:()=>fixture.clicks++};
   const document={
-    body:{},querySelectorAll(selector){
+    body:{},execCommand:(command,unused,text)=>{input.innerText=text;return true;},querySelectorAll(selector){
+      if(selector==='#prompt-textarea'||selector.includes('ProseMirror')||selector.includes('rich-textarea'))return [input];
+      if(selector.includes('send-button')||selector.includes('Send message'))return [button];
       if(selector.includes('stop')||selector.includes('Stop')||selector.includes('停止'))return fixture.busy?[input]:[];
       if(selector.includes('user')||selector==='user-query')return fixture.users;
       if(selector.includes('assistant')||selector.includes('response'))return fixture.answers;
       return [];
     }
   };
-  const context={document,location:page,Node:{DOCUMENT_POSITION_FOLLOWING:4},chrome:{runtime:{
+  const context={__resonanceConnectorV3:true,setTimeout:fn=>setImmediate(fn),document,location:page,Node:{DOCUMENT_POSITION_FOLLOWING:4},chrome:{runtime:{
     id:'extension',onMessage:{addListener:fn=>handler=fn}
   }},console};
   vm.createContext(context);
   vm.runInContext(source('extension/connector.js'),context);
-  const call=m=>new Promise(resolve=>handler(m,{id:'extension'},resolve));
+  const call=m=>context.__resonancePageDriver.handle(m);
   function user(text) {return {innerText:text,getClientRects:()=>[1],compareDocumentPosition:()=>4};}
   function answer(text,copy=true) {return {innerText:text,getClientRects:()=>[1],
     contains:()=>false,querySelector:()=>copy?{}:null,parentElement:null};}
-  return {call,fixture,page,user,answer};
+  return {call,fixture,page,user,answer,context};
 }
 async function connectorTests() {
   for(const [host,path] of [['chatgpt.com','/c/created'],['claude.ai','/chat/created'],['gemini.google.com','/app/created']]) {
     const h=connectorHarness(host);
+    const request={action:'send',job:'send-test',prompt:'〔共鳴回合 send-test〕 test'};
+    assert.equal((await h.call(request)).state,'sent');
+    // Re-injection keeps the driver and its deduplication ledger.
+    vm.runInContext(source('extension/connector.js'),h.context);
+    await h.call(request);
+    assert.equal(h.fixture.clicks,1);
+
     h.fixture.users=[h.user('〔共鳴回合 marker〕 question')];
     h.page.pathname=path;
     h.fixture.answers=[h.answer('full answer')];
@@ -124,22 +134,26 @@ async function workerTests() {
   const sender={frameId:0,url:'https://fyleo989-pixel.github.io/resonance-studio/',tab:{id:42}};
   const chrome={
     action:{onClicked:{addListener(){}}},
-    runtime:{getManifest:()=>({version:'0.3.1'}),onMessage:{addListener:fn=>handler=fn}},
+    runtime:{getManifest:()=>({version:'0.3.2'}),onMessage:{addListener:fn=>handler=fn}},
     windows:{update:async()=>{}},
-    scripting:{executeScript:async()=>{}},
+    scripting:{executeScript:async options=>{
+      if(options.files) return [{frameId:0}];
+      const m=options.args[0];
+      sent.push(m);
+      let result={ready:true,origin:'https://chatgpt.com'};
+      if(m.action==='prepare')result={path:'',origin:'https://chatgpt.com'};
+      if(m.action==='send')result={state:'sent',origin:'https://chatgpt.com'};
+      if(m.action==='poll')result={state:'candidate',path:'/c/new',text:'complete answer',origin:'https://chatgpt.com'};
+      return [{frameId:0,result}];
+    }},
     storage:{session:{get:async key=>({[key]:structuredClone(session[key])}),
       set:async obj=>{for(const [key,v]of Object.entries(obj))session[key]=structuredClone(v);}}},
     tabs:{
       create:async obj=>{const tab={id:100+Object.keys(tabs).length,...obj};tabs[tab.id]=tab;return tab;},
       get:async id=>({...tabs[id],url:undefined,openerTabId:0}),
       update:async()=>{},
-      sendMessage:async(id,m)=>{
-        sent.push(m);
-        if(m.action==='prepare')return {path:'',origin:'https://chatgpt.com'};
-        if(m.action==='send')return {state:'sent',origin:'https://chatgpt.com'};
-        if(m.action==='poll')return {state:'candidate',path:'/c/new',text:'complete answer',origin:'https://chatgpt.com'};
-        return {ready:true,origin:'https://chatgpt.com'};
-      }
+      sendMessage:async()=>{throw Error('No page message receiver exists');}
+
     }
   };
   const context={chrome,URL,console,Date:class extends Date{static now(){return clock;}}};

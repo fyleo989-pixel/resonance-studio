@@ -46,18 +46,29 @@ async function aiTab(key, ai, open) {
   await put(key,tab.id);
   return tab;
 }
-async function message(tabId, payload, expectedOrigin, inject = true) {
+async function message(tabId, payload, expectedOrigin) {
   try {
-    const response = await chrome.tabs.sendMessage(tabId,payload);
-    if (!response) throw Error('連接器沒有回應');
-    if (response.origin !== expectedOrigin) throw Error('AI 連接器版本不符，請重新整理官方分頁');
+    await chrome.scripting.executeScript({
+      target:{tabId},
+      files:['connector.js']
+    });
+    const results = await chrome.scripting.executeScript({
+      target:{tabId},
+      func:async request => {
+        const driver = globalThis.__resonancePageDriver;
+        if (!driver || driver.version !== '0.3.2') {
+          return {origin:location.origin,error:'頁面操作程式尚未就緒'};
+        }
+        return driver.handle(request);
+      },
+      args:[payload]
+    });
+    const response = results.find(item=>item.frameId === 0)?.result;
+    if (!response) throw Error('頁面操作沒有回傳結果，請確認官方分頁已完成載入');
+    if (response.origin !== expectedOrigin) throw Error('AI 分頁已離開預期的官方網站');
     if (response.error) throw Error(response.error);
     return response;
   } catch(error) {
-    if (inject && /Receiving end does not exist|Could not establish connection/i.test(error.message)) {
-      await chrome.scripting.executeScript({target:{tabId},files:['connector.js']});
-      return message(tabId,payload,expectedOrigin,false);
-    }
     if (/Cannot access|Missing host permission|Cannot read properties/i.test(error.message)) {
       throw Error('連接器無法存取這個 AI 網站，請在 Edge 擴充功能的網站存取權允許該網站（'+error.message+'）');
     }
@@ -96,7 +107,7 @@ async function handle(m, sender) {
         state:'prepared',started:Date.now(),text:'',stableSince:0};
       await put(jobKey,job);
       try {
-        await message(tab.id,{action:'send',job:m.job,prompt:m.prompt},expectedOrigin,false);
+        await message(tab.id,{action:'send',job:m.job,prompt:m.prompt},expectedOrigin);
         job.state='sent';
         await put(jobKey,job);
       } catch(error) {

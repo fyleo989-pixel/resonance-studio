@@ -1,6 +1,5 @@
 (() => {
-  if (globalThis.__resonanceConnectorV3) return;
-  globalThis.__resonanceConnectorV3 = true;
+  if (globalThis.__resonancePageDriver?.version === '0.3.2') return;
   const host = location.hostname;
   const configuration = {
     'chatgpt.com': {
@@ -108,15 +107,20 @@
     if (text && completed(answer,anchor)) return {state:'candidate',path:route,text};
     return {state:'waiting',path:route};
   }
-  chrome.runtime.onMessage.addListener((m,sender,reply) => {
-    if (sender.id !== chrome.runtime.id) return;
-    Promise.resolve().then(() => {
-      if (m.action==='prepare') return prepare();
-      if (m.action==='probe') return {ready:!!first(config.composer),busy:!!first(config.stop)};
-      if (m.action==='send') return send(m);
-      if (m.action==='poll') return poll(m);
-      throw Error('未知操作');
-    }).then(result=>reply({...result,origin:location.origin}),error=>reply({error:error.message,origin:location.origin}));
-    return true;
-  });
+  globalThis.__resonancePageDriver = {
+    version:'0.3.2',
+    async handle(m) {
+      try {
+        let result;
+        if (m.action==='prepare') result=prepare();
+        else if (m.action==='probe') result={ready:!!first(config.composer),busy:!!first(config.stop)};
+        else if (m.action==='send') result=await send(m);
+        else if (m.action==='poll') result=poll(m);
+        else throw Error('未知操作');
+        return {...result,origin:location.origin};
+      } catch(error) {
+        return {error:error.message,origin:location.origin};
+      }
+    }
+  };
 })();

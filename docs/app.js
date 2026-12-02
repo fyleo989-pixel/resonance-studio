@@ -77,7 +77,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.3.1，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.3.2，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout});
     window.postMessage({channel:'resonance:request', id, action, ...extra}, location.origin);
@@ -87,8 +87,8 @@ async function check() {
   $('connection').textContent = '正在檢查連接器…';
   try {
     const result = await rpc('hello', {}, 2500);
-    connection = result.version === '0.3.1';
-    $('connection').textContent = connection ? 'Edge 連接器 v0.3.1 已連線' : '請更新 Edge 連接器至 v0.3.1';
+    connection = result.version === '0.3.2';
+    $('connection').textContent = connection ? 'Edge 連接器 v0.3.2 已連線' : '請更新 Edge 連接器至 v0.3.2';
   } catch {
     connection = false;
     $('connection').textContent = '連接器未連線 · 可從左側下載安裝';

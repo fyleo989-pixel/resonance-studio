@@ -1,27 +1,33 @@
 {
   "manifest_version": 3,
   "name": "共鳴 Web 連接器",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "將共鳴網站的回合送至 ChatGPT、Claude、Gemini，並收回回答。",
-  "permissions": ["storage", "scripting"],
+  "permissions": [
+    "storage",
+    "scripting"
+  ],
   "host_permissions": [
     "https://chatgpt.com/*",
     "https://claude.ai/*",
     "https://gemini.google.com/*",
     "https://fyleo989-pixel.github.io/resonance-studio/*"
   ],
-  "background": {"service_worker": "worker.js"},
-  "action": {"default_title": "開啟共鳴網站"},
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "開啟共鳴網站"
+  },
   "content_scripts": [
     {
-      "matches": ["https://fyleo989-pixel.github.io/resonance-studio/*"],
-      "js": ["bridge.js"],
+      "matches": [
+        "https://fyleo989-pixel.github.io/resonance-studio/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
       "run_at": "document_start"
-    },
-    {
-      "matches": ["https://chatgpt.com/*", "https://claude.ai/*", "https://gemini.google.com/*"],
-      "js": ["connector.js"],
-      "run_at": "document_idle"
     }
   ]
 }
