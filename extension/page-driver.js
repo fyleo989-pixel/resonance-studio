@@ -2,10 +2,23 @@ export async function runPageAction(m) {
   const host = location.hostname;
   const configuration = {
     'chatgpt.com': {
-      composer:['#prompt-textarea'],
+      composer:[
+        '#prompt-textarea',
+        'textarea[name="prompt-textarea"]',
+        'textarea[placeholder*="ChatGPT"]',
+        '[contenteditable="true"][aria-label*="ChatGPT"]',
+        '[contenteditable="true"][data-placeholder*="ChatGPT"]',
+        '[role="textbox"][contenteditable="true"]',
+        'form [contenteditable="true"]',
+        'main [contenteditable="true"]',
+        'main textarea'
+      ],
       user:['[data-message-author-role="user"]'],
       answers:['[data-message-author-role="assistant"]'],
-      send:['button[data-testid="send-button"]','#composer-submit-button'],
+      send:['button[data-testid="send-button"]','#composer-submit-button',
+        'button[aria-label="Send prompt"]','button[aria-label="Send message"]',
+        'button[aria-label="傳送提示"]','button[aria-label="傳送訊息"]',
+        'button[aria-label="发送消息"]'],
       stop:['button[data-testid="stop-button"]','button[aria-label="Stop generating"]','button[aria-label*="停止"]'],
       complete:['button[data-testid="copy-turn-action-button"]','button[aria-label*="Copy" i]','button[aria-label*="複製"]'],
       conversation:/^\/c\/[\w-]+$/,
@@ -36,29 +49,46 @@ export async function runPageAction(m) {
   if (!config) return {origin:location.origin,error:'目前位於不支援的網站'};
   const normal = text => (text || '').replace(/[\s\u200b]+/g,'');
   const visible = el => el.getClientRects().length>0;
-  const first = selectors => selectors.flatMap(s=>[...document.querySelectorAll(s)]).find(visible);
+  const roots=[document];
+  for(let index=0;index<roots.length;index++) {
+    for(const el of roots[index].querySelectorAll('*')) {
+      if(el.shadowRoot)roots.push(el.shadowRoot);
+    }
+  }
+  const query = selector => roots.flatMap(root=>[...root.querySelectorAll(selector)]);
+  const first = selectors => selectors.flatMap(query).find(visible);
+  function composer() {
+    for(const selector of config.composer) {
+      const candidates=query(selector).filter(visible).filter(el=>!el.disabled && el.getAttribute?.('aria-disabled')!=='true');
+      if(candidates.length===1)return {element:candidates[0],selector};
+      if(candidates.length>1) return {element:null,selector,ambiguous:true};
+    }
+    return {element:null,selector:null};
+  }
   function list(selectors) {
     for (const selector of selectors) {
-      const found=[...document.querySelectorAll(selector)].filter(visible);
+      const found=query(selector).filter(visible);
       if (found.length) return found;
     }
     return [];
   }
   function path() {
-    const route=location.pathname.replace(/\/$/,'');
+    let pathname=location.pathname;
+    try {if(window.top.location.origin===location.origin)pathname=window.top.location.pathname;} catch {}
+    const route=pathname.replace(/\/$/,'');
     if (config.conversation.test(route)) return route;
     if (config.landing.test(route)) return '';
     throw Error('分頁離開支援的聊天畫面');
   }
   function prepare() {
-    const route=path(), input=first(config.composer);
+    const route=path(), input=composer().element;
     if (!input) throw Error('找不到輸入框，請登入官方聊天頁');
     if (normal(input.innerText || input.value)) throw Error('輸入框已有文字，請先清空');
     if (first(config.stop)) throw Error('這個分頁仍在回答，請等待完成');
     return {path:route};
   }
   async function send(m) {
-    const original=prepare().path, input=first(config.composer);
+    const original=prepare().path, input=composer().element;
     input.focus();
     if (input.tagName === 'TEXTAREA') {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,m.prompt);
@@ -106,7 +136,11 @@ export async function runPageAction(m) {
   try {
     let result;
     if (m.action==='prepare') result=prepare();
-    else if (m.action==='probe') result={ready:!!first(config.composer),busy:!!first(config.stop)};
+    else if (m.action==='probe') {
+      const found=composer();
+      result={ready:!!found.element,busy:!!first(config.stop),
+        editorSelector:found.selector,ambiguous:!!found.ambiguous};
+    }
     else if (m.action==='send') result=await send(m);
     else if (m.action==='poll') result=poll(m);
     else throw Error('未知操作');

@@ -30,7 +30,7 @@ async function appHarness({flow='return',restore=null,stopOnSend=false}={}) {
     const respond=result=>listeners.message({source:context.window,origin:context.location.origin,
       data:{channel:'resonance:response',id:message.id,result}});
     let result;
-    if(message.action==='hello')result={version:'0.3.4'};
+    if(message.action==='hello')result={version:'0.3.5'};
     if(message.action==='open')result={tabId:1};
     if(message.action==='probe')result={ready:true,busy:false};
     if(message.action==='send') {
@@ -76,13 +76,16 @@ async function appTests() {
 }
 function connectorHarness(host) {
   let handler;
-  const fixture={users:[],answers:[],busy:false,clicks:0};
+  const fixture={users:[],answers:[],busy:false,clicks:0,editorSelector:'#prompt-textarea',shadow:false,ambiguous:false};
   const page={hostname:host,origin:'https://'+host,pathname:host==='chatgpt.com'?'/':host==='claude.ai'?'/new':'/app'};
   const input={getClientRects:()=>[1],innerText:'',isConnected:true,focus(){}};
   const button={getClientRects:()=>[1],disabled:false,getAttribute:()=>null,click:()=>fixture.clicks++};
   const document={
     body:{},execCommand:(command,unused,text)=>{input.innerText=text;return true;},querySelectorAll(selector){
-      if(selector==='#prompt-textarea'||selector.includes('ProseMirror')||selector.includes('rich-textarea'))return [input];
+      if(selector==='*' && fixture.shadow)return [{shadowRoot:{
+        querySelectorAll:inner=>inner===fixture.editorSelector?[input]:[]
+      }}];
+      if((selector===fixture.editorSelector && !fixture.shadow)||selector.includes('ProseMirror')||selector.includes('rich-textarea'))return fixture.ambiguous?[input,{...input}]:[input];
       if(selector.includes('send-button')||selector.includes('Send message'))return [button];
       if(selector.includes('stop')||selector.includes('Stop')||selector.includes('停止'))return fixture.busy?[input]:[];
       if(selector.includes('user')||selector==='user-query')return fixture.users;
@@ -107,6 +110,18 @@ function connectorHarness(host) {
   return {call,fixture,page,user,answer,context};
 }
 async function connectorTests() {
+  for(const shadow of [false,true]) {
+    const fallback=connectorHarness('chatgpt.com');
+    fallback.fixture.editorSelector='[role="textbox"][contenteditable="true"]';
+    fallback.fixture.shadow=shadow;
+    assert.equal((await fallback.call({action:'probe'})).ready,true);
+    assert.equal((await fallback.call({action:'send',job:'fallback',prompt:'TEST'})).state,'sent');
+  }
+  const ambiguous=connectorHarness('chatgpt.com');
+  ambiguous.fixture.ambiguous=true;
+  const probe=await ambiguous.call({action:'probe'});
+  assert.equal(probe.ready,false);
+  assert.equal(probe.ambiguous,true);
   for(const [host,path] of [['chatgpt.com','/c/created'],['claude.ai','/chat/created'],['gemini.google.com','/app/created']]) {
     const h=connectorHarness(host);
     const request={action:'send',job:'send-test',prompt:'〔共鳴回合 send-test〕 test'};
@@ -133,14 +148,16 @@ async function connectorTests() {
 async function workerTests() {
   const session={},tabs={},sent=[];
   let missingResults=false;
+  const targets=[];
   let handler,clock=10000;
   const sender={frameId:0,url:'https://fyleo989-pixel.github.io/resonance-studio/',tab:{id:42}};
   const chrome={
     action:{onClicked:{addListener(){}}},
-    runtime:{getManifest:()=>({version:'0.3.4'}),onMessage:{addListener:fn=>handler=fn}},
+    runtime:{getManifest:()=>({version:'0.3.5'}),onMessage:{addListener:fn=>handler=fn}},
     windows:{update:async()=>{}},
     scripting:{executeScript:async options=>{
       if(missingResults)return [];
+      targets.push(options.target);
       if(options.files) return [{frameId:0}];
       const m=options.args[0];
       sent.push(m);
@@ -148,7 +165,11 @@ async function workerTests() {
       if(m.action==='prepare')result={path:'',origin:'https://chatgpt.com'};
       if(m.action==='send')result={state:'sent',origin:'https://chatgpt.com'};
       if(m.action==='poll')result={state:'candidate',path:'/c/new',text:'complete answer',origin:'https://chatgpt.com'};
-      return [{frameId:0,result}];
+      if(options.target.allFrames)return [
+        {frameId:0,result:{origin:'https://chatgpt.com',ready:false}},
+        {frameId:7,result}
+      ];
+      return [{frameId:options.target.frameIds[0],result}];
     }},
     storage:{session:{get:async key=>({[key]:structuredClone(session[key])}),
       set:async obj=>{for(const [key,v]of Object.entries(obj))session[key]=structuredClone(v);}}},
@@ -165,9 +186,11 @@ async function workerTests() {
   const call=(m,s=sender)=>new Promise(resolve=>handler(m,s,resolve));
   const params={ai:'ChatGPT',workspace:'workspace'};
   await call({action:'open',...params});
+  assert.equal((await call({action:'probe',...params})).result.ready,true);
   await call({action:'send',...params,job:'job',prompt:'〔共鳴回合 job〕 Test'});
   await call({action:'send',...params,job:'job',prompt:'〔共鳴回合 job〕 Test'});
   assert.equal(sent.filter(m=>m.action==='send').length,1);
+  assert.ok(targets.some(t=>t.frameIds?.[0]===7));
   await call({action:'poll',...params,job:'job'});
   clock+=6000;
   assert.equal((await call({action:'poll',...params,job:'job'})).result.state,'complete');

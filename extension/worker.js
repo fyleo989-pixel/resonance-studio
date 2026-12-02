@@ -50,12 +50,23 @@ async function message(tabId, payload, expectedOrigin) {
   try {
     // Chrome serializes this self-contained function. Each call performs the
     // operation and returns its result within the same execution context.
+    const savedFrame=await get('driver-frame:'+tabId);
+    const target=payload.action==='probe' ? {tabId,allFrames:true} :
+      {tabId,frameIds:[savedFrame ?? 0]};
     const results = await chrome.scripting.executeScript({
-      target:{tabId,frameIds:[0]},
+      target,
       func:runPageAction,
       args:[payload]
     });
-    const response = results.find(item=>item.frameId === 0)?.result;
+    const eligible=results.filter(item=>item.result?.origin===expectedOrigin);
+    let selected;
+    if(payload.action==='probe') {
+      const ready=eligible.filter(item=>item.result.ready);
+      if(ready.length>1)throw Error('偵測到多個輸入框框架，請只保留一個聊天輸入畫面');
+      selected=ready[0] || eligible.find(item=>item.frameId===0) || eligible[0];
+      if(ready.length===1)await put('driver-frame:'+tabId,selected.frameId);
+    } else selected=eligible.find(item=>item.frameId===(savedFrame ?? 0));
+    const response=selected?.result;
     if (!response) {
       const frames = Array.isArray(results) ? results.map(item=>({
         frameId:item.frameId ?? null,
@@ -153,6 +164,8 @@ async function record(sender, message, started, result, error) {
         action:message.action,
         ai:Object.hasOwn(urls,message.ai) ? message.ai : null,
         elapsedMs:Date.now()-started,
+        editorSelector:message.action==='probe' ? result?.editorSelector : undefined,
+        ambiguous:message.action==='probe' ? result?.ambiguous : undefined,
         state:error ? 'error' : result?.state || (result?.ready === false ? 'input-unavailable' : 'ok'),
         error:error ? String(error.message).slice(0,1500) : null
       });

@@ -19,7 +19,7 @@ async function refreshDiagnostics() {
   try {
     const result=await rpc('diagnostics',{},4000);
     $('diagnosticLog').textContent=JSON.stringify({
-      website:'0.3.4',steps:localDiagnostics,connector:result.entries
+      website:'0.3.5',steps:localDiagnostics,connector:result.entries
     },null,2);
   } catch(error) {
     logStep({action:'diagnostics',error:error.message});
@@ -93,7 +93,7 @@ window.addEventListener('message', event => {
   pending.delete(message.id);
   if (action !== 'diagnostics') logStep({
     action,ai,elapsedMs:Date.now()-started,
-    state:message.error?'error':message.result?.state || 'ok',
+    state:message.error?'error':message.result?.ready===false?'input-unavailable':message.result?.state || 'ok',
     error:message.error || undefined
   });
   if (message.error) reject(Error(message.error));
@@ -104,7 +104,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.3.4，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.3.5，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action,ai:extra.ai,started:Date.now()});
     window.postMessage({channel:'resonance:request', id, action, ...extra}, location.origin);
@@ -114,8 +114,8 @@ async function check() {
   $('connection').textContent = '正在檢查連接器…';
   try {
     const result = await rpc('hello', {}, 2500);
-    connection = ['0.3.3','0.3.4'].includes(result.version);
-    $('connection').textContent = connection ? 'Edge 連接器 v'+result.version+' 已連線' : '請更新 Edge 連接器至 v0.3.4';
+    connection = ['0.3.3','0.3.4','0.3.5'].includes(result.version);
+    $('connection').textContent = connection ? 'Edge 連接器 v'+result.version+' 已連線' : '請更新 Edge 連接器至 v0.3.5';
   } catch {
     connection = false;
     $('connection').textContent = '連接器未連線 · 可從左側下載安裝';
@@ -253,6 +253,8 @@ async function processRun() {
             const probe = await rpc('probe',{ai:turn.ai,workspace:run.workspace});
             ready = probe.ready && !probe.busy;
             if (ready) break;
+            status(probe.ambiguous ? turn.ai+'：偵測到多個輸入框，已暫停填入' :
+              probe.busy ? turn.ai+'：目前仍在生成回答' : turn.ai+'：尚未辨識到聊天輸入框');
           } catch (error) { status(turn.ai+'：'+error.message); }
           await sleep(1000);
         }
