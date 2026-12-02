@@ -1,0 +1,24 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>安裝連接器 · 共鳴</title><link rel="stylesheet" href="style.css"></head>
+<body class="guide">
+<a href="./">← 返回共鳴</a>
+<h1>讓共鳴連上你的 AI 分頁</h1>
+<p>共鳴網站負責安排討論。Edge 連接器負責將問題送到你已登入的 ChatGPT、Claude、Gemini 分頁，等回答完成再讀回。請在同一台電腦、同一個 Edge 使用者設定檔操作。</p>
+<h2>第一次安裝</h2>
+<ol>
+<li><a href="connector.zip" download>下載連接器 v0.3.0</a>，解壓縮到固定的資料夾。</li>
+<li>在 Edge 網址列輸入 <code>edge://extensions/</code>，開啟開發人員模式。</li>
+<li>按「載入解壓縮的擴充功能」，選擇解壓縮後含有 <code>manifest.json</code> 的 extension 資料夾。</li>
+<li>回到共鳴網站重新整理，看到「Edge 連接器 v0.3.0 已連線」。舊版共鳴擴充功能可先停用，避免混用。</li>
+<li>從討論設定分別按三位 AI 的「開啟」，登入各自帳號。</li>
+</ol>
+<h2>開始討論</h2>
+<p>勾選參與者，連接方式選「自動送出並收回回答」。選「依序接話，最後回到第一位」、輪數 1，就會按 ChatGPT → Claude → Gemini → ChatGPT 順序交流。「同題各答」會向三位各送同一題，各收一份答案。</p>
+<p>每次新討論會開新的 AI 對話分頁，接話輪次沿用該次分頁。請保持共鳴與這些分頁開啟，等本次討論完成。</p>
+<h2>暫停或遇到問題</h2>
+<p>「暫停」會暫停共鳴流程，官方分頁可能仍在生成。「繼續讀回」會查詢原回合。登入、額度、驗證或頁面版型差異可能需要你處理。若回答已出現但尚未讀回，可將完整答案貼到手動接管區，按「收錄回答並繼續」。</p>
+<p>網站重新整理會保留回合進度。整個瀏覽器重啟後，連接器的暫存任務會清空，該回合可手動貼回。</p>
+<h2>舊版資料</h2>
+<p>先在舊版匯出 JSON 備份，再在網站左側匯入。網站與舊擴充功能使用各自的儲存空間。備份會保留你的討論、背景與決策備註。</p>
+<p>討論內容保存在這個瀏覽器，並依你勾選的 AI 傳送。GitHub Pages 提供介面檔案。請定期匯出備份。</p>
+<a class="primary" href="./">回到共鳴</a>
+</body></html>

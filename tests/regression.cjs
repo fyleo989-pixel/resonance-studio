@@ -1,0 +1,167 @@
+'use strict';
+const fs=require('node:fs');
+const vm=require('node:vm');
+const assert=require('node:assert/strict');
+const crypto=require('node:crypto');
+
+const source=file=>fs.readFileSync(file,'utf8');
+const tick=()=>new Promise(setImmediate);
+function element() {
+  return {value:'',textContent:'',hidden:false,disabled:false,style:{},classList:{toggle(){}},
+    append(){},replaceChildren(){},click(){},select(){}};
+}
+async function appHarness({flow='return',restore=null,stopOnSend=false}={}) {
+  const nodes={},requests=[],listeners={},saved={};
+  if(restore)saved['resonance-pages-v1']=JSON.stringify(restore);
+  let hold;
+  const context={
+    console,crypto:{randomUUID:()=>crypto.randomUUID()},
+    document:{body:element(),getElementById:id=>nodes[id]??=element(),
+      createElement:element,createTextNode:t=>t,querySelector:element},
+    localStorage:{getItem:k=>saved[k]??null,setItem:(k,v)=>saved[k]=v},
+    location:{origin:'https://fyleo989-pixel.github.io'},
+    setTimeout:(fn,ms)=>ms<2000?setImmediate(fn):setTimeout(fn,ms),
+    clearTimeout:id=>{clearTimeout(id);clearImmediate(id)},
+    window:{addEventListener:(n,fn)=>listeners[n]=fn},
+    confirm:()=>true,
+  };
+  context.window.postMessage=message=>{
+    requests.push(message);
+    const respond=result=>listeners.message({source:context.window,origin:context.location.origin,
+      data:{channel:'resonance:response',id:message.id,result}});
+    let result;
+    if(message.action==='hello')result={version:'0.3.0'};
+    if(message.action==='open')result={tabId:1};
+    if(message.action==='probe')result={ready:true,busy:false};
+    if(message.action==='send') {
+      result={state:'sent'};
+      if(stopOnSend) {context.document.getElementById('stop').onclick();hold=()=>respond(result);return;}
+    }
+    if(message.action==='poll')result={state:'complete',text:'ANSWER '+message.ai};
+    respond(result);
+  };
+  vm.createContext(context);
+  vm.runInContext(source('docs/app.js'),context);
+  await tick();
+  if(!restore) {
+    vm.runInContext("room().flow='"+flow+"';$('question').value='TEST';$('start').onclick()",context);
+  }
+  const finish=async()=>{
+    for(let i=0;i<300&&vm.runInContext('working',context);i++)await tick();
+  };
+  await finish();
+  return {nodes,requests,context,saved,finish,release:()=>hold?.()};
+}
+async function appTests() {
+  const relay=await appHarness();
+  assert.deepEqual(relay.requests.filter(r=>r.action==='send').map(r=>r.ai),['ChatGPT','Claude','Gemini','ChatGPT']);
+  const sent=relay.requests.filter(r=>r.action==='send');
+  assert.ok(sent[1].prompt.includes('ANSWER ChatGPT'));
+  assert.ok(sent[3].prompt.includes('ANSWER Gemini'));
+  assert.equal(JSON.parse(relay.saved['resonance-pages-v1']).rooms[0].messages.length,5);
+  const independent=await appHarness({flow:'independent'});
+  const independentSends=independent.requests.filter(r=>r.action==='send');
+  assert.equal(independentSends.length,3);
+  assert.ok(independentSends.every(r=>!r.prompt.includes('ANSWER ')));
+  const paused=await appHarness({stopOnSend:true});
+  paused.release();
+  await tick();
+  const checkpoint=JSON.parse(paused.saved['resonance-pages-v1']);
+  assert.equal(checkpoint.run.current.stage,'sending');
+  const resumed=await appHarness({restore:checkpoint});
+  vm.runInContext("$('resume').onclick()",resumed.context);
+  await resumed.finish();
+  const remaining=resumed.requests.filter(r=>r.action==='send');
+  assert.deepEqual(remaining.map(r=>r.ai),['Claude','Gemini','ChatGPT']);
+}
+function connectorHarness(host) {
+  let handler;
+  const fixture={users:[],answers:[],busy:false};
+  const page={hostname:host,pathname:host==='chatgpt.com'?'/':host==='claude.ai'?'/new':'/app'};
+  const input={getClientRects:()=>[1]};
+  const document={
+    body:{},querySelectorAll(selector){
+      if(selector.includes('stop')||selector.includes('Stop')||selector.includes('停止'))return fixture.busy?[input]:[];
+      if(selector.includes('user')||selector==='user-query')return fixture.users;
+      if(selector.includes('assistant')||selector.includes('response'))return fixture.answers;
+      return [];
+    }
+  };
+  const context={document,location:page,Node:{DOCUMENT_POSITION_FOLLOWING:4},chrome:{runtime:{
+    id:'extension',onMessage:{addListener:fn=>handler=fn}
+  }},console};
+  vm.createContext(context);
+  vm.runInContext(source('extension/connector.js'),context);
+  const call=m=>new Promise(resolve=>handler(m,{id:'extension'},resolve));
+  function user(text) {return {innerText:text,getClientRects:()=>[1],compareDocumentPosition:()=>4};}
+  function answer(text,copy=true) {return {innerText:text,getClientRects:()=>[1],
+    contains:()=>false,querySelector:()=>copy?{}:null,parentElement:null};}
+  return {call,fixture,page,user,answer};
+}
+async function connectorTests() {
+  for(const [host,path] of [['chatgpt.com','/c/created'],['claude.ai','/chat/created'],['gemini.google.com','/app/created']]) {
+    const h=connectorHarness(host);
+    h.fixture.users=[h.user('〔共鳴回合 marker〕 question')];
+    h.page.pathname=path;
+    h.fixture.answers=[h.answer('full answer')];
+    let res=await h.call({action:'poll',job:'marker',bound:''});
+    assert.equal(res.state,'candidate');
+    assert.equal(res.path,path);
+    h.fixture.busy=true;
+    assert.equal((await h.call({action:'poll',job:'marker',bound:path})).state,'generating');
+    h.fixture.busy=false;
+    h.fixture.answers=[h.answer('partial',false)];
+    assert.equal((await h.call({action:'poll',job:'marker',bound:path})).state,'waiting');
+    h.fixture.users.push(h.user('another question'));
+    assert.match((await h.call({action:'poll',job:'marker',bound:path})).error,/另一則訊息/);
+    h.page.pathname=path+'-other';
+    assert.match((await h.call({action:'poll',job:'marker',bound:path})).error,/切換/);
+  }
+}
+async function workerTests() {
+  const session={},tabs={},sent=[];
+  let handler,clock=10000;
+  const sender={frameId:0,url:'https://fyleo989-pixel.github.io/resonance-studio/',tab:{id:42}};
+  const chrome={
+    action:{onClicked:{addListener(){}}},
+    runtime:{getManifest:()=>({version:'0.3.0'}),onMessage:{addListener:fn=>handler=fn}},
+    windows:{update:async()=>{}},
+    scripting:{executeScript:async()=>{}},
+    storage:{session:{get:async key=>({[key]:structuredClone(session[key])}),
+      set:async obj=>{for(const [key,v]of Object.entries(obj))session[key]=structuredClone(v);}}},
+    tabs:{
+      create:async obj=>{const tab={id:100+Object.keys(tabs).length,...obj};tabs[tab.id]=tab;return tab;},
+      get:async id=>tabs[id],
+      update:async()=>{},
+      sendMessage:async(id,m)=>{
+        sent.push(m);
+        if(m.action==='prepare')return {path:''};
+        if(m.action==='send')return {state:'sent'};
+        if(m.action==='poll')return {state:'candidate',path:'/c/new',text:'complete answer'};
+        return {ready:true};
+      }
+    }
+  };
+  const context={chrome,URL,console,Date:class extends Date{static now(){return clock;}}};
+  vm.createContext(context);vm.runInContext(source('extension/worker.js'),context);
+  const call=(m,s=sender)=>new Promise(resolve=>handler(m,s,resolve));
+  const params={ai:'ChatGPT',workspace:'workspace'};
+  await call({action:'open',...params});
+  await call({action:'send',...params,job:'job',prompt:'〔共鳴回合 job〕 Test'});
+  await call({action:'send',...params,job:'job',prompt:'〔共鳴回合 job〕 Test'});
+  assert.equal(sent.filter(m=>m.action==='send').length,1);
+  await call({action:'poll',...params,job:'job'});
+  clock+=6000;
+  assert.equal((await call({action:'poll',...params,job:'job'})).result.state,'complete');
+  assert.match((await call({action:'hello'},{...sender,url:'https://evil.example/'})).error,/配對/);
+  assert.match((await call({action:'poll',...params,job:'job'},{...sender,tab:{id:43}})).error,/原 AI 分頁/);
+  // A new service worker can retrieve a completed job from session storage.
+  vm.runInContext(source('extension/worker.js').replace("'use strict';","(()=>{")+ '\n})();',vm.createContext({...context}));
+  assert.equal((await call({action:'poll',...params,job:'job'})).result.text,'complete answer');
+}
+(async()=>{
+  await appTests();
+  await connectorTests();
+  await workerTests();
+  console.log('Passed relay, independent answers, pause/reload recovery, provider navigation, completion detection, deduplication, worker restart and origin checks.');
+})().catch(e=>{console.error(e);process.exitCode=1;});
