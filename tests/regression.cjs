@@ -30,7 +30,7 @@ async function appHarness({flow='return',restore=null,stopOnSend=false}={}) {
     const respond=result=>listeners.message({source:context.window,origin:context.location.origin,
       data:{channel:'resonance:response',id:message.id,result}});
     let result;
-    if(message.action==='hello')result={version:'0.3.6'};
+    if(message.action==='hello')result={version:'0.3.7'};
     if(message.action==='open')result={tabId:1};
     if(message.action==='probe')result={ready:true,busy:false};
     if(message.action==='send') {
@@ -76,10 +76,12 @@ async function appTests() {
 }
 function connectorHarness(host) {
   let handler;
-  const fixture={users:[],answers:[],busy:false,clicks:0,editorSelector:'#prompt-textarea',shadow:false,ambiguous:false,replaceOnInput:false,editOnInput:false};
+  const fixture={users:[],answers:[],busy:false,clicks:0,editorSelector:'#prompt-textarea',shadow:false,ambiguous:false,replaceOnInput:false,editOnInput:false,hideSend:false,acceptClick:true,enterSubmits:true};
   const page={hostname:host,origin:'https://'+host,pathname:host==='chatgpt.com'?'/':host==='claude.ai'?'/new':'/app'};
   let input={getClientRects:()=>[1],innerText:'',isConnected:true,focus(){},
-    dispatchEvent(){
+    dispatchEvent(event){
+      if(event?.type==='keydown' && event.key==='Enter' && fixture.enterSubmits)accept();
+
       if(fixture.editOnInput)input.innerText='USER EDIT';
       if(fixture.replaceOnInput) {
         const previous=input;
@@ -88,14 +90,23 @@ function connectorHarness(host) {
       }
     }
   };
-  const button={getClientRects:()=>[1],disabled:false,getAttribute:()=>null,click:()=>fixture.clicks++};
+  function accept() {
+    fixture.users.push({
+      innerText:'〔共鳴回合 '+fixture.job+'〕',
+      getClientRects:()=>[1],compareDocumentPosition:()=>4
+    });
+  }
+  const button={getClientRects:()=>[1],disabled:false,getAttribute:()=>null,click:()=>{
+    fixture.clicks++;
+    if(fixture.acceptClick)accept();
+  }};
   const document={
-    body:{},execCommand:(command,unused,text)=>{input.innerText=text;input.dispatchEvent();return true;},querySelectorAll(selector){
+    body:{},execCommand:(command,unused,text)=>{input.innerText=text;input.dispatchEvent({type:'input'});return true;},querySelectorAll(selector){
       if(selector==='*' && fixture.shadow)return [{shadowRoot:{
         querySelectorAll:inner=>inner===fixture.editorSelector?[input]:[]
       }}];
       if((selector===fixture.editorSelector && !fixture.shadow)||selector.includes('ProseMirror')||selector.includes('rich-textarea'))return fixture.ambiguous?[input,{...input}]:[input];
-      if(selector.includes('send-button')||selector.includes('Send message'))return [button];
+      if(selector.includes('send-button')||selector.includes('Send message'))return fixture.hideSend?[]:[button];
       if(selector.includes('stop')||selector.includes('Stop')||selector.includes('停止'))return fixture.busy?[input]:[];
       if(selector.includes('user')||selector==='user-query')return fixture.users;
       if(selector.includes('assistant')||selector.includes('response'))return fixture.answers;
@@ -104,7 +115,7 @@ function connectorHarness(host) {
   };
   const textareaPrototype={};
   Object.defineProperty(textareaPrototype,'value',{set(value){this.value=value;}});
-  const context={InputEvent:class {constructor(type,options){this.type=type;Object.assign(this,options);}},
+  const context={KeyboardEvent:class {constructor(type,options){this.type=type;Object.assign(this,options);}},InputEvent:class {constructor(type,options){this.type=type;Object.assign(this,options);}},
     HTMLTextAreaElement:{prototype:textareaPrototype},__resonanceConnectorV3:true,setTimeout:fn=>setImmediate(fn),document,location:page,Node:{DOCUMENT_POSITION_FOLLOWING:4},chrome:{runtime:{
     id:'extension',onMessage:{addListener:fn=>handler=fn}
   }},console};
@@ -112,6 +123,7 @@ function connectorHarness(host) {
   vm.runInContext(source('extension/page-driver.js').replace('export ',''),context);
   // Match executeScript's function serialization into a fresh isolated context.
   const call=m=>{
+    fixture.job=m.job;
     const isolated={...context,request:m};
     vm.createContext(isolated);
     return vm.runInContext('('+context.runPageAction.toString()+')(request)',isolated);
@@ -119,9 +131,29 @@ function connectorHarness(host) {
   function user(text) {return {innerText:text,getClientRects:()=>[1],compareDocumentPosition:()=>4};}
   function answer(text,copy=true) {return {innerText:text,getClientRects:()=>[1],
     contains:()=>false,querySelector:()=>copy?{}:null,parentElement:null};}
-  return {call,fixture,page,user,answer,context,get input(){return input;}};
+  return {call,fixture,page,user,answer,context,button,get input(){return input;}};
 }
 async function connectorTests() {
+  const enter=connectorHarness('chatgpt.com');
+  enter.fixture.hideSend=true;
+  assert.equal((await enter.call({action:'send',job:'enter',prompt:'TEST'})).state,'sent');
+  assert.equal(enter.fixture.clicks,0);
+  const form=connectorHarness('chatgpt.com');
+  form.fixture.hideSend=true;
+  form.input.form={
+    querySelector:()=>null,
+    requestSubmit:()=>form.fixture.users.push(form.user('〔共鳴回合 form〕'))
+  };
+  assert.equal((await form.call({action:'send',job:'form',prompt:'TEST'})).state,'sent');
+  const disabled=connectorHarness('chatgpt.com');
+  disabled.button.disabled=true;
+  assert.match((await disabled.call({action:'send',job:'disabled',prompt:'TEST'})).error,/SEND_DISABLED/);
+  assert.equal(disabled.fixture.users.length,0);
+  const unconfirmed=connectorHarness('chatgpt.com');
+  unconfirmed.fixture.acceptClick=false;
+  assert.match((await unconfirmed.call({action:'send',job:'unconfirmed',prompt:'TEST'})).error,/SUBMIT_UNCONFIRMED/);
+  assert.equal(unconfirmed.fixture.clicks,1);
+
   const replaced=connectorHarness('chatgpt.com');
   replaced.fixture.replaceOnInput=true;
   assert.equal((await replaced.call({action:'send',job:'replaced',prompt:'TEST'})).state,'sent');
@@ -181,7 +213,7 @@ async function workerTests() {
   const sender={frameId:0,url:'https://fyleo989-pixel.github.io/resonance-studio/',tab:{id:42}};
   const chrome={
     action:{onClicked:{addListener(){}}},
-    runtime:{getManifest:()=>({version:'0.3.6'}),onMessage:{addListener:fn=>handler=fn}},
+    runtime:{getManifest:()=>({version:'0.3.7'}),onMessage:{addListener:fn=>handler=fn}},
     windows:{update:async()=>{}},
     scripting:{executeScript:async options=>{
       if(missingResults)return [];

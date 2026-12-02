@@ -18,7 +18,11 @@ export async function runPageAction(m) {
       send:['button[data-testid="send-button"]','#composer-submit-button',
         'button[aria-label="Send prompt"]','button[aria-label="Send message"]',
         'button[aria-label="傳送提示"]','button[aria-label="傳送訊息"]',
-        'button[aria-label="发送消息"]'],
+        'button[aria-label="发送消息"]',
+        'button[aria-label="Send" i]','button[aria-label="傳送"]',
+        'button[aria-label="送出"]','button[aria-label="发送"]',
+        'button[title="Send" i]','button[title="傳送"]',
+        'button[data-testid="composer-send-button"]'],
       stop:['button[data-testid="stop-button"]','button[aria-label="Stop generating"]','button[aria-label*="停止"]'],
       complete:['button[data-testid="copy-turn-action-button"]','button[aria-label*="Copy" i]','button[aria-label*="複製"]'],
       conversation:/^\/c\/[\w-]+$/,
@@ -90,6 +94,16 @@ export async function runPageAction(m) {
     if (first(config.stop)) throw Error('這個分頁仍在回答，請等待完成');
     return {path:route};
   }
+  async function confirmSubmitted(m) {
+    for(let i=0;i<40;i++) {
+      await new Promise(resolve=>setTimeout(resolve,150));
+      const latest=list(config.user).at(-1);
+      if(latest && normal(latest.innerText).includes(m.job))return {state:'sent'};
+      const field=composer().element;
+      if(first(config.stop) && (!field || !normal(inputText(field))))return {state:'sent'};
+    }
+    throw Error('[SUBMIT_UNCONFIRMED] 已嘗試送出，尚未確認頁面接受；請查看官方分頁，避免重複送出');
+  }
   async function send(m) {
     const original=prepare().path, input=composer().element;
     input.focus();
@@ -124,13 +138,30 @@ export async function runPageAction(m) {
       sawButton=!!button;
       if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !first(config.stop)) {
         button.click();
-        return {state:'sent'};
+        return confirmSubmitted(m);
       }
     }
     if(!sawInput)throw Error('[COMPOSER_MISSING] 填入後輸入框消失，已暫停送出');
     if(sawEmpty)throw Error('[INPUT_VALUE_RESET] 頁面將填入內容清空，已暫停送出');
-    throw Error(sawButton ? '[SEND_DISABLED] 送出按鈕尚未啟用，提示詞已留在輸入框' :
-      '[SEND_NOT_FOUND] 找不到送出按鈕，提示詞已留在輸入框');
+    if(sawButton || first(config.stop))throw Error('[SEND_DISABLED] 送出按鈕尚未啟用，提示詞已留在輸入框');
+    const liveInput=composer().element;
+    if(path()!==original || !liveInput || normal(inputText(liveInput))!==normal(m.prompt)) {
+      throw Error('[INPUT_TEXT_CHANGED] 送出前內容再次改變，已暫停送出');
+    }
+    liveInput.focus();
+    if(liveInput.form && typeof liveInput.form.requestSubmit==='function') {
+      liveInput.form.requestSubmit();
+    } else {
+      liveInput.dispatchEvent(new KeyboardEvent('keydown',{
+        key:'Enter',code:'Enter',keyCode:13,which:13,
+        bubbles:true,cancelable:true,composed:true
+      }));
+      liveInput.dispatchEvent(new KeyboardEvent('keyup',{
+        key:'Enter',code:'Enter',keyCode:13,which:13,
+        bubbles:true,cancelable:true,composed:true
+      }));
+    }
+    return confirmSubmitted(m);
   }
 
   function completed(answer, anchor) {
