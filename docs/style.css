@@ -11,7 +11,8 @@
 .mini-btn{font-size:11px;padding:3px 8px;border-radius:6px;background:var(--input);border:1px solid var(--line);color:var(--muted)}
 .mini-btn:hover{color:inherit;border-color:var(--accent)}
 
-.person{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 6px;border-radius:8px;border:1px solid transparent;transition:border-color .15s,background .15s}
+.person{display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:9px;border:1px solid var(--line);background:color-mix(in srgb,var(--input) 45%,transparent);margin-bottom:6px;transition:border-color .15s,background .15s}
+.person-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .person[draggable="true"]{cursor:grab}
 .person.dragging{opacity:.45}
 .person.drag-over{border-color:var(--accent);background:var(--input)}
@@ -19,6 +20,15 @@
 .order-badge{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:5px;background:var(--input);border:1px solid var(--line);font-size:11px;color:var(--muted);flex:none}
 .person-actions{display:flex;align-items:center;gap:4px;flex:none}
 .person-actions .move-btn{padding:4px 6px;font-size:11px;line-height:1}
+.person-mode{padding:5px 8px;font-size:12px;border-radius:7px}
+
+.api-settings{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:color-mix(in srgb,var(--input) 35%,transparent)}
+.api-settings summary{cursor:pointer;font-size:13px;font-weight:600}
+.api-settings p{margin:8px 0;font-size:11px}
+.api-group{display:grid;gap:5px;margin-top:8px}
+.api-group strong{font-size:12px;color:var(--accent)}
+.api-group input{font:inherit;font-size:12px;color:inherit;background:var(--input);border:1px solid var(--line);border-radius:7px;padding:6px 8px;width:100%;outline:none}
+.api-group input:focus{border-color:var(--accent)}
 
 .compose.drag-active{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 30%,transparent)}
 .compose-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}

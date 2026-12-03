@@ -1,6 +1,6 @@
 (() => {
   if (window.top !== window) return;
-  const actions = new Set(['hello','diagnostics','open','focus','probe','send','poll','fetchUrl']);
+  const actions = new Set(['hello','diagnostics','open','focus','probe','send','poll','fetchUrl','apiChat']);
   window.addEventListener('message', async event => {
     const m = event.data;
     if (event.source !== window || event.origin !== location.origin ||
@@ -16,6 +16,10 @@
       resumeUrl: typeof m.resumeUrl === 'string' ? m.resumeUrl : undefined,
       resetTab: Boolean(m.resetTab),
       images: Array.isArray(m.images) ? m.images : undefined,
+      apiKey: typeof m.apiKey === 'string' ? m.apiKey : undefined,
+      model: typeof m.model === 'string' ? m.model : undefined,
+      apiMessages: Array.isArray(m.apiMessages) ? m.apiMessages : undefined,
+      systemPrompt: typeof m.systemPrompt === 'string' ? m.systemPrompt : undefined,
       recoveryTabId: Number.isInteger(m.recoveryTabId) ? m.recoveryTabId : undefined
     };
     try {

@@ -2,7 +2,18 @@
 
 const $ = id => document.getElementById(id);
 const providers = ['ChatGPT', 'Claude', 'Gemini'];
+const officialUrls = {
+  ChatGPT: 'https://chatgpt.com/',
+  Claude: 'https://claude.ai/new',
+  Gemini: 'https://gemini.google.com/app'
+};
+const defaultModels = {
+  ChatGPT: 'gpt-4o',
+  Claude: 'claude-sonnet-4-5',
+  Gemini: 'gemini-2.5-pro'
+};
 const key = 'resonance-pages-v1';
+const apiStorageKey = 'resonance-api-config-v1';
 const pending = new Map();
 const MAX_CONTEXT_CHARS = 12000;
 const MAX_SINGLE_MSG_CHARS = 2400;
@@ -24,11 +35,35 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.4.1', steps: localDiagnostics, connector: result.entries
+      website: '0.5.0', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
   }
+}
+
+let apiConfig = {
+  ChatGPT: {apiKey: '', model: defaultModels.ChatGPT},
+  Claude: {apiKey: '', model: defaultModels.Claude},
+  Gemini: {apiKey: '', model: defaultModels.Gemini}
+};
+try {
+  const savedApi = JSON.parse(localStorage.getItem(apiStorageKey));
+  if (savedApi && typeof savedApi === 'object') {
+    for (const ai of providers) {
+      if (savedApi[ai] && typeof savedApi[ai] === 'object') {
+        apiConfig[ai] = {
+          apiKey: typeof savedApi[ai].apiKey === 'string' ? savedApi[ai].apiKey : '',
+          model: typeof savedApi[ai].model === 'string' && savedApi[ai].model.trim()
+            ? savedApi[ai].model.trim()
+            : defaultModels[ai]
+        };
+      }
+    }
+  }
+} catch {}
+function saveApiConfig() {
+  try { localStorage.setItem(apiStorageKey, JSON.stringify(apiConfig)); } catch {}
 }
 
 let connection = false;
@@ -57,6 +92,16 @@ function normalizeOrder(order, participants) {
   return merged;
 }
 
+function normalizeAiModes(rawModes, fallbackMode) {
+  const fb = ['auto', 'manual', 'api'].includes(fallbackMode) ? fallbackMode : 'auto';
+  const out = {};
+  for (const ai of providers) {
+    const v = rawModes?.[ai];
+    out[ai] = ['auto', 'manual', 'api'].includes(v) ? v : fb;
+  }
+  return out;
+}
+
 function normalizeAiState(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object') return out;
@@ -73,10 +118,21 @@ function normalizeAiState(raw) {
   return out;
 }
 
+function getAiMode(r, ai) {
+  return r?.aiModes?.[ai] || (r?.mode === 'manual' ? 'manual' : 'auto');
+}
+
+function computeAggregateMode(r) {
+  const list = r.participants.length ? r.participants : providers;
+  const first = getAiMode(r, list[0]);
+  return list.every(ai => getAiMode(r, ai) === first) ? first : 'mixed';
+}
+
 function fresh() {
   return {
     id: uuid(), name: '新討論室', messages: [],
     order: [...providers], participants: [...providers],
+    aiModes: {ChatGPT: 'auto', Claude: 'auto', Gemini: 'auto'},
     flow: 'return', rounds: 1, mode: 'auto',
     replyLength: 'standard', reuseChats: true,
     sessionId: uuid(), aiState: {},
@@ -94,11 +150,12 @@ function validate(input) {
     const order = normalizeOrder(r.order, r.participants);
     const chosen = new Set(r.participants.filter(p => providers.includes(p)));
     const participants = order.filter(p => chosen.has(p));
+    const aiModes = normalizeAiModes(r.aiModes, r.mode);
     return {
-      ...fresh(), ...r, order, participants,
+      ...fresh(), ...r, order, participants, aiModes,
       flow: ['relay', 'return', 'independent'].includes(r.flow) ? r.flow : 'relay',
       rounds: [1, 2, 3, 4, 5].includes(Number(r.rounds)) ? Number(r.rounds) : 1,
-      mode: r.mode === 'manual' ? 'manual' : 'auto',
+      mode: ['auto', 'manual', 'api', 'mixed'].includes(r.mode) ? r.mode : 'auto',
       replyLength: ['concise', 'standard', 'detailed'].includes(r.replyLength) ? r.replyLength : 'standard',
       reuseChats: r.reuseChats !== false,
       sessionId: typeof r.sessionId === 'string' && /^[\w-]{1,80}$/.test(r.sessionId) ? r.sessionId : uuid(),
@@ -187,7 +244,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.4.1，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.5.0，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -201,16 +258,16 @@ async function check() {
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1'].includes(connectorVersion);
-    if (connection && connectorVersion !== '0.4.1') {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.4.1 支援沿用原對話框）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0'].includes(connectorVersion);
+    if (connection && connectorVersion !== '0.5.0') {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.0）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.4.1';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.0';
     }
   } catch {
     connection = false;
     connectorVersion = '';
-    $('connection').textContent = '連接器未連線 · 可從左側下載安裝';
+    $('connection').textContent = '連接器未連線（安全手動與官方 API 模式仍可直接使用）';
   }
 }
 
@@ -266,9 +323,21 @@ function reorderParticipant(r, fromIndex, toIndex) {
   render();
 }
 
+function renderApiInputs() {
+  for (const ai of providers) {
+    const keyEl = $('apiKey_' + ai);
+    const modelEl = $('apiModel_' + ai);
+    if (keyEl && keyEl.value !== apiConfig[ai].apiKey) keyEl.value = apiConfig[ai].apiKey;
+    if (modelEl && modelEl.value !== apiConfig[ai].model) modelEl.value = apiConfig[ai].model;
+    if (keyEl) keyEl.disabled = !!data.run;
+    if (modelEl) modelEl.disabled = !!data.run;
+  }
+}
+
 function render() {
   const r = room(), run = data.run;
   r.order = normalizeOrder(r.order, r.participants);
+  r.aiModes = normalizeAiModes(r.aiModes, r.mode);
   r.aiState = normalizeAiState(r.aiState);
   document.body.classList.toggle('light', data.theme === 'light');
   $('roomName').textContent = r.name;
@@ -332,6 +401,7 @@ function render() {
   $('participants').replaceChildren();
   r.order.forEach((ai, index) => {
     const row = node('div', 'person');
+    const top = node('div', 'person-top');
     const left = node('div', 'person-left');
     const activeRank = r.participants.indexOf(ai);
     const badge = node('span', 'order-badge', activeRank >= 0 ? String(activeRank + 1) : '—');
@@ -367,6 +437,14 @@ function render() {
     const open = node('button', 'secondary', '開啟 ↗');
     open.type = 'button';
     open.onclick = async () => {
+      const aiMode = getAiMode(r, ai);
+      // 安全手動模式下只用瀏覽器直接開官方網頁，絕不透過擴充功能注入任何腳本
+      if (aiMode === 'manual' || !connection) {
+        const target = (r.reuseChats && r.aiState?.[ai]?.conversationUrl) || officialUrls[ai];
+        window.open?.(target, '_blank', 'noopener');
+        status(ai + ' 官方網頁已開啟（安全手動模式，不注入腳本）');
+        return;
+      }
       try {
         const ws = run?.workspace || (r.reuseChats ? r.sessionId : 'login');
         const resumeUrl = r.reuseChats ? r.aiState?.[ai]?.conversationUrl : undefined;
@@ -377,6 +455,30 @@ function render() {
     };
     open.disabled = working;
     rightBtns.append(up, down, open);
+    top.append(left, rightBtns);
+
+    const modeSelect = node('select', 'person-mode');
+    modeSelect.title = ai + ' 的運作模式';
+    for (const [val, text] of [
+      ['auto', '自動網頁（擴充功能）'],
+      ['manual', '安全手動（零腳本注入）'],
+      ['api', '官方 API（使用金鑰）']
+    ]) {
+      const opt = node('option', '', text);
+      opt.value = val;
+      modeSelect.append(opt);
+    }
+    modeSelect.value = getAiMode(r, ai);
+    modeSelect.disabled = !!run;
+    modeSelect.onchange = () => {
+      r.aiModes[ai] = modeSelect.value;
+      r.mode = computeAggregateMode(r);
+      if (modeSelect.value === 'api' && !apiConfig[ai].apiKey.trim() && $('apiSettings')) {
+        $('apiSettings').open = true;
+      }
+      save();
+      render();
+    };
 
     if (!run) {
       row.draggable = true;
@@ -405,12 +507,14 @@ function render() {
       };
     }
 
-    row.append(left, rightBtns);
+    row.append(top, modeSelect);
     $('participants').append(row);
   });
 
   if ($('orderHint')) {
-    const seq = r.participants.length ? r.participants.join(' → ') : '尚未勾選 AI';
+    const seq = r.participants.length
+      ? r.participants.map(ai => ai + '(' + ({auto: '自動', manual: '手動', api: 'API'}[getAiMode(r, ai)]) + ')').join(' → ')
+      : '尚未勾選 AI';
     $('orderHint').textContent = '目前順序：' + seq + '。可拖曳或按 ↑↓ 調整順序。';
   }
   if ($('chatSessionHint')) {
@@ -423,10 +527,12 @@ function render() {
       $('chatSessionHint').textContent = '本討論室將為每位 AI 沿用同一個官方對話框。';
     }
   }
-  for (const field of ['memory', 'decision', 'flow', 'rounds', 'mode']) {
+  for (const field of ['memory', 'decision', 'flow', 'rounds']) {
     $(field).value = r[field];
     $(field).disabled = !!run || field === 'decision' && r.locked;
   }
+  $('mode').value = computeAggregateMode(r);
+  $('mode').disabled = !!run;
   if ($('replyLength')) {
     $('replyLength').value = r.replyLength || 'standard';
     $('replyLength').disabled = !!run;
@@ -443,7 +549,8 @@ function render() {
   $('locked').disabled = !!run;
   $('start').disabled = !!run;
   $('stop').disabled = !working;
-  $('resume').hidden = !run?.paused || run.mode === 'manual';
+  const currentMode = run?.current ? getAiMode(r, run.current.ai) : 'auto';
+  $('resume').hidden = !run?.paused || currentMode === 'manual';
   $('finish').hidden = !run?.paused;
   $('newRoom').disabled = !!run;
   $('question').disabled = !!run;
@@ -455,6 +562,7 @@ function render() {
   }
   $('roundLabel').textContent = run ? '回合 ' + (run.index + 1) + ' / ' + run.queue.length : '';
   $('flowHint').textContent = r.flow === 'independent' ? '同一問題，各自回答一次' : '依所選順序交流觀點';
+  renderApiInputs();
   renderAttachments();
 }
 
@@ -534,7 +642,6 @@ function promptFor(run, ai, round, options = {}) {
     return '請以繁體中文獨立回答以下問題。' + guide + '\n\n問題：' + run.question + attachmentBlock + '\n\n' + bg;
   }
 
-  // 沿用同一個官方對話框：只傳「自這位 AI 上次發言後的新資訊」，完全不重貼舊上下文
   if (isContinued) {
     const newMsgs = r.messages.slice(prevState.lastSyncedCount).filter(m => m.ai !== ai);
     const deltaBlock = formatMessagesWithinBudget(newMsgs, MAX_CONTEXT_CHARS);
@@ -545,12 +652,153 @@ function promptFor(run, ai, round, options = {}) {
       '\n\n自你上次發言後的新進展：\n' + (deltaBlock || ('使用者：' + run.question));
   }
 
-  // 首次進入或全新對話框：提供完整角色說明 + 精簡上限內的歷史
   const priorMsgs = [...run.history, ...r.messages.slice(run.initialCount).filter(m => m.ai !== '你')];
   const context = formatMessagesWithinBudget(priorMsgs, MAX_CONTEXT_CHARS);
   return '你是《共鳴》的平等討論參與者 ' + ai + '。請以繁體中文提出判斷，回應已有觀點與理由。' + guide +
     ' 目前為第 ' + round + ' 輪，最終決策由使用者做出。\n\n問題：' +
     run.question + attachmentBlock + '\n\n' + bg + '\n\n討論紀錄：\n' + (context || '尚無其他意見');
+}
+
+function buildApiHistory(r, ai, run) {
+  if (!r.reuseChats) return [];
+  // 取出此討論室在目前新提問前（或這位 AI 過去的問答）做成精簡 user/assistant 交替紀錄
+  const relevant = r.messages.slice(0, run.initialCount).slice(-10);
+  const out = [];
+  let total = 0;
+  for (const m of relevant) {
+    const role = m.ai === ai ? 'assistant' : 'user';
+    const content = role === 'assistant'
+      ? trimMessageText(m.text, 1600)
+      : (m.ai === '你' ? '使用者：' : m.ai + '：') + trimMessageText(m.text, 1600);
+    if (total + content.length > 8000) continue;
+    if (out.length && out[out.length - 1].role === role) {
+      out[out.length - 1].content += '\n\n' + content;
+    } else {
+      out.push({role, content});
+    }
+    total += content.length;
+  }
+  while (out.length && out[0].role !== 'user') out.shift();
+  return out;
+}
+
+function parseDataUrlBrowser(dataUrl, fallbackMime = 'image/png') {
+  const comma = (dataUrl || '').indexOf(',');
+  const meta = dataUrl.slice(0, comma);
+  const match = meta.match(/data:([^;]+);base64/i);
+  return {mimeType: match ? match[1] : fallbackMime, base64: dataUrl.slice(comma + 1)};
+}
+
+async function callOfficialApiDirect(payload) {
+  const {ai, apiKey, model, prompt, systemPrompt, apiMessages, images} = payload;
+  const history = Array.isArray(apiMessages) ? apiMessages : [];
+  const imgs = Array.isArray(images) ? images : [];
+
+  if (ai === 'ChatGPT') {
+    const messages = [];
+    if (systemPrompt) messages.push({role: 'system', content: systemPrompt});
+    for (const h of history) messages.push({role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content});
+    if (imgs.length) {
+      messages.push({role: 'user', content: [{type: 'text', text: prompt}, ...imgs.map(i => ({type: 'image_url', image_url: {url: i.dataUrl}}))]});
+    } else {
+      messages.push({role: 'user', content: prompt});
+    }
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey},
+      body: JSON.stringify({model, messages})
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw Error('OpenAI API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
+    const text = (json?.choices?.[0]?.message?.content || '').trim();
+    if (!text) throw Error('OpenAI API 回傳內容為空');
+    return {state: 'complete', text, model};
+  }
+
+  if (ai === 'Claude') {
+    const messages = history.map(h => ({role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content}));
+    if (imgs.length) {
+      const content = imgs.map(i => {
+        const {mimeType, base64} = parseDataUrlBrowser(i.dataUrl, i.type);
+        return {type: 'image', source: {type: 'base64', media_type: mimeType, data: base64}};
+      });
+      content.push({type: 'text', text: prompt});
+      messages.push({role: 'user', content});
+    } else {
+      messages.push({role: 'user', content: prompt});
+    }
+    const body = {model, max_tokens: 4096, messages};
+    if (systemPrompt) body.system = systemPrompt;
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify(body)
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw Error('Claude API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
+    const text = (json?.content || []).filter(b => b?.type === 'text').map(b => b.text).join('\n').trim();
+    if (!text) throw Error('Claude API 回傳內容為空');
+    return {state: 'complete', text, model};
+  }
+
+  if (ai === 'Gemini') {
+    const contents = history.map(h => ({role: h.role === 'assistant' ? 'model' : 'user', parts: [{text: h.content}]}));
+    const parts = imgs.map(i => {
+      const {mimeType, base64} = parseDataUrlBrowser(i.dataUrl, i.type);
+      return {inline_data: {mime_type: mimeType, data: base64}};
+    });
+    parts.push({text: prompt});
+    contents.push({role: 'user', parts});
+    const body = {contents};
+    if (systemPrompt) body.system_instruction = {parts: [{text: systemPrompt}]};
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
+      body: JSON.stringify(body)
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw Error('Gemini API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
+    const text = (json?.candidates?.[0]?.content?.parts || []).map(p => p?.text || '').filter(Boolean).join('\n').trim();
+    if (!text) throw Error('Gemini API 回傳內容為空');
+    return {state: 'complete', text, model};
+  }
+  throw Error('不支援的 AI 平台');
+}
+
+async function runOfficialApiTurn(r, run, turn) {
+  const cfg = apiConfig[turn.ai] || {};
+  const apiKey = (cfg.apiKey || '').trim();
+  const model = (cfg.model || defaultModels[turn.ai]).trim();
+  if (!apiKey) {
+    if ($('apiSettings')) $('apiSettings').open = true;
+    throw Error('尚未填入 ' + turn.ai + ' 的官方 API Key，請於右側「官方 API 設定」輸入');
+  }
+  const systemPrompt = '你是《共鳴》的平等討論參與者 ' + turn.ai + '。' + lengthGuidance(r.replyLength) +
+    '\n' + backgroundText(r);
+  const apiMessages = buildApiHistory(r, turn.ai, run);
+  // API 回合使用乾淨正文（不加 〔共鳴回合 UUID〕）
+  const prompt = turn.prompt || promptFor(run, turn.ai, turn.round, {continued: false});
+  const shouldAttachImages = Array.isArray(run.images) && run.images.length > 0 && !run.imagesSent?.[turn.ai];
+  const images = shouldAttachImages ? run.images.map(({name, type, dataUrl}) => ({name, type, dataUrl})) : [];
+  const payload = {ai: turn.ai, apiKey, model, prompt, systemPrompt, apiMessages, images};
+
+  status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
+  let result;
+  if (connection && connectorVersion === '0.5.0') {
+    result = await rpc('apiChat', payload, 125000);
+  } else {
+    result = await callOfficialApiDirect(payload);
+  }
+  if (shouldAttachImages) {
+    run.imagesSent = run.imagesSent || {};
+    run.imagesSent[turn.ai] = true;
+  }
+  return result;
 }
 
 function buildDraftPrompt() {
@@ -577,7 +825,7 @@ function showManual(message) {
   const run = data.run, turn = run?.current;
   if (!turn) return;
   $('manual').hidden = false;
-  $('manualTitle').textContent = turn.ai + ' · 手動接管';
+  $('manualTitle').textContent = turn.ai + ' · ' + (turn.mode === 'manual' ? '安全手動模式' : '手動接管');
   $('manualHint').textContent = message;
   $('promptPreview').value = turn.prompt || '';
 }
@@ -614,28 +862,45 @@ async function processRun() {
       if (!run.current) {
         const turn = run.queue[run.index];
         const job = uuid();
+        const turnMode = getAiMode(r, turn.ai);
         const prevState = r.aiState?.[turn.ai];
         const defaultContinued = Boolean(r.reuseChats && prevState && prevState.lastSyncedCount > 0);
-        run.current = {
-          ...turn, job, stage: 'new',
-          prompt: run.mode === 'manual'
-            ? '〔共鳴回合 ' + job + '〕\n' + promptFor(run, turn.ai, turn.round, {continued: defaultContinued})
-            : ''
-        };
+        let initialPrompt = '';
+        if (turnMode === 'manual') {
+          // 安全手動模式：不附 〔共鳴回合 UUID〕，保持純自然提問
+          initialPrompt = promptFor(run, turn.ai, turn.round, {continued: defaultContinued});
+        } else if (turnMode === 'api') {
+          initialPrompt = promptFor(run, turn.ai, turn.round, {continued: false});
+        }
+        run.current = {...turn, job, mode: turnMode, stage: 'new', prompt: initialPrompt};
         save();
       }
       const turn = run.current;
-      if (run.mode === 'manual') {
+      const turnMode = turn.mode || getAiMode(r, turn.ai);
+
+      // 1. 安全手動模式：零腳本注入，直接交給使用者複製貼上與貼回
+      if (turnMode === 'manual') {
         if (!turn.prompt) {
           const prevState = r.aiState?.[turn.ai];
-          turn.prompt = '〔共鳴回合 ' + turn.job + '〕\n' +
-            promptFor(run, turn.ai, turn.round, {continued: Boolean(r.reuseChats && prevState?.lastSyncedCount > 0)});
+          turn.prompt = promptFor(run, turn.ai, turn.round, {continued: Boolean(r.reuseChats && prevState?.lastSyncedCount > 0)});
           save();
         }
         run.paused = true;
-        showManual('在官方分頁送出這份提示詞，將完整回答貼回後繼續。');
+        showManual('【安全手動 · 零腳本注入】請按「複製提示詞」，親手貼到 ' + turn.ai + ' 官方分頁送出，再將完整回答貼回下方按「收錄回答並繼續」。');
+        status('等待你手動完成 ' + turn.ai + ' 回合（零腳本注入）');
         break;
       }
+
+      // 2. 官方 API 模式：直接連線官方 API，零網頁自動化風險
+      if (turnMode === 'api') {
+        const result = await runOfficialApiTurn(r, run, turn);
+        if (!active()) break;
+        if (!result.text?.trim()) throw Error(turn.ai + ' 官方 API 回傳內容為空');
+        collect(result.text, '官方 API · ' + (result.model || defaultModels[turn.ai]));
+        continue;
+      }
+
+      // 3. 自動網頁模式：透過 Edge 擴充功能沿用原對話分頁並增量傳遞
       if (turn.stage === 'new') {
         const prevState = r.aiState?.[turn.ai];
         const wantReuse = Boolean(r.reuseChats);
@@ -667,14 +932,12 @@ async function processRun() {
         if (!active()) break;
         if (!ready) throw Error(turn.ai + ' 尚未就緒，請登入並確認輸入框空白');
 
-        // 依實際分頁是否位於既有對話中，決定送「增量提示詞」或「首輪完整提示詞」
         const inExistingChat = Boolean(probedPath);
         const isContinued = Boolean(wantReuse && prevState && prevState.lastSyncedCount > 0 && inExistingChat);
         if (!turn.prompt) {
           turn.prompt = '〔共鳴回合 ' + turn.job + '〕\n' +
             promptFor(run, turn.ai, turn.round, {continued: isContinued});
         }
-        // Save intent before sending. Resume polls this job instead of resending.
         turn.stage = 'sending';
         save();
         const shouldAttachImages = Array.isArray(run.images) && run.images.length > 0 && !run.imagesSent?.[turn.ai];
@@ -837,8 +1100,19 @@ $('start').onclick = () => {
   }
   if (!question) return status('請先輸入問題，或附上網站／圖片');
   if (!r.participants.length) return status('請至少選一位 AI');
-  if (r.mode === 'auto' && !connection) { check(); return status('請先安裝並連接 Edge 連接器'); }
+
+  const needsExtension = r.participants.some(ai => getAiMode(r, ai) === 'auto');
+  if (needsExtension && !connection) {
+    check();
+    return status('有 AI 設為「自動網頁」，請先安裝並連接 Edge 連接器（或改為安全手動／官方 API）');
+  }
+  const missingKeyAi = r.participants.find(ai => getAiMode(r, ai) === 'api' && !(apiConfig[ai]?.apiKey || '').trim());
+  if (missingKeyAi) {
+    if ($('apiSettings')) $('apiSettings').open = true;
+    return status('請先於右側「官方 API 設定」填入 ' + missingKeyAi + ' 的 API Key');
+  }
   if (draftUrls.some(u => u.fetching)) return status('正在擷取網站內容，請稍候 1–2 秒再開始');
+
   const rounds = r.flow === 'independent' ? 1 : Number(r.rounds);
   const queue = [];
   for (let round = 1; round <= rounds; round++) {
@@ -851,7 +1125,7 @@ $('start').onclick = () => {
   const workspace = r.reuseChats ? r.sessionId : uuid();
   const userMsgIndex = r.messages.length;
   data.run = {
-    roomId: r.id, workspace, question, flow: r.flow, mode: r.mode, queue, index: 0,
+    roomId: r.id, workspace, question, flow: r.flow, mode: computeAggregateMode(r), queue, index: 0,
     initialCount: r.messages.length, userMsgIndex, history: r.messages.slice(-8), tabs: {}, current: null, paused: false,
     urls: urlsSnapshot, images: imagesSnapshot, imagesSent: {}
   };
@@ -888,12 +1162,20 @@ $('finish').onclick = () => {
 $('accept').onclick = () => {
   const text = $('reply').value.trim();
   if (working || !data.run?.current || !text) return;
-  collect(text, '手動貼回');
+  const label = data.run.current.mode === 'manual' ? '安全手動' : '手動貼回';
+  collect(text, label);
   processRun();
 };
 $('visit').onclick = async () => {
-  if (!data.run?.current) return;
-  try { await rpc('focus', {ai: data.run.current.ai, workspace: data.run.workspace}); }
+  const turn = data.run?.current;
+  if (!turn) return;
+  const r = room();
+  if ((turn.mode || getAiMode(r, turn.ai)) === 'manual' || !connection) {
+    const target = (r.reuseChats && r.aiState?.[turn.ai]?.conversationUrl) || officialUrls[turn.ai];
+    window.open?.(target, '_blank', 'noopener');
+    return;
+  }
+  try { await rpc('focus', {ai: turn.ai, workspace: data.run.workspace}); }
   catch (error) { status(error.message); }
 };
 $('copyPrompt').onclick = () => copyText($('promptPreview').value, '提示詞已複製');
@@ -967,6 +1249,21 @@ if ($('composeBox')?.addEventListener) {
   });
 }
 
+for (const ai of providers) {
+  const keyEl = $('apiKey_' + ai);
+  const modelEl = $('apiModel_' + ai);
+  if (keyEl) {
+    keyEl.onchange = () => { apiConfig[ai].apiKey = keyEl.value.trim(); saveApiConfig(); status(ai + ' API Key 已儲存於本機'); };
+  }
+  if (modelEl) {
+    modelEl.onchange = () => {
+      apiConfig[ai].model = modelEl.value.trim() || defaultModels[ai];
+      modelEl.value = apiConfig[ai].model;
+      saveApiConfig();
+    };
+  }
+}
+
 $('check').onclick = check;
 $('refreshDiagnostics').onclick = refreshDiagnostics;
 $('newRoom').onclick = () => {
@@ -983,9 +1280,20 @@ $('togglePanel').onclick = () => {
   if (innerWidth <= 900) $('panel').classList.toggle('open');
   else document.querySelector('.layout').classList.toggle('collapsed');
 };
-for (const field of ['memory', 'decision', 'rounds', 'flow', 'mode']) {
+for (const field of ['memory', 'decision', 'rounds', 'flow']) {
   $(field).onchange = () => { room()[field] = field === 'rounds' ? Number($(field).value) : $(field).value; save(); render(); };
 }
+$('mode').onchange = () => {
+  const val = $('mode').value;
+  if (['auto', 'manual', 'api'].includes(val)) {
+    const r = room();
+    for (const ai of providers) r.aiModes[ai] = val;
+    r.mode = val;
+    if (val === 'api' && $('apiSettings')) $('apiSettings').open = true;
+    save();
+    render();
+  }
+};
 if ($('replyLength')) {
   $('replyLength').onchange = () => { room().replyLength = $('replyLength').value; save(); render(); };
 }
@@ -1005,6 +1313,7 @@ if ($('resetChats')) {
 }
 $('locked').onchange = () => { room().locked = $('locked').checked; save(); render(); };
 $('export').onclick = () => {
+  // 匯出備份絕不包含本機 API Key
   const backup = {rooms: data.rooms, active: data.active, theme: data.theme};
   const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'}));
   const link = node('a'); link.href = url; link.download = 'resonance-backup.json'; link.click();

@@ -197,11 +197,150 @@ async function message(tabId, payload, expectedOrigin) {
 }
 const isProvisionalPath = p => !p || /\/c\/local[-:%]/i.test(p);
 
+function parseDataUrl(dataUrl, fallbackMime = 'image/png') {
+  const comma = (dataUrl || '').indexOf(',');
+  if (comma < 0) throw Error('圖片編碼格式錯誤');
+  const meta = dataUrl.slice(0, comma);
+  const match = meta.match(/data:([^;]+);base64/i);
+  return {
+    mimeType: match ? match[1] : fallbackMime,
+    base64: dataUrl.slice(comma + 1)
+  };
+}
+async function callOfficialApi(m) {
+  const ai = m.ai;
+  const apiKey = (m.apiKey || '').trim();
+  const model = (m.model || '').trim();
+  if (!Object.hasOwn(urls, ai)) throw Error('不支援的 AI 平台');
+  if (!apiKey) throw Error('請先設定 ' + ai + ' 的官方 API Key');
+  if (!model) throw Error('請先設定 ' + ai + ' 的模型名稱');
+  const images = sanitizeImages(m.images);
+  const promptText = typeof m.prompt === 'string' ? m.prompt : '';
+  const systemPrompt = typeof m.systemPrompt === 'string' ? m.systemPrompt : '';
+  const history = Array.isArray(m.apiMessages) ? m.apiMessages : [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+
+  try {
+    if (ai === 'ChatGPT') {
+      const messages = [];
+      if (systemPrompt) messages.push({role: 'system', content: systemPrompt});
+      for (const h of history) {
+        if (!h || typeof h.content !== 'string') continue;
+        messages.push({role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content});
+      }
+      if (images.length) {
+        const content = [{type: 'text', text: promptText}];
+        for (const img of images) {
+          content.push({type: 'image_url', image_url: {url: img.dataUrl}});
+        }
+        messages.push({role: 'user', content});
+      } else {
+        messages.push({role: 'user', content: promptText});
+      }
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + apiKey
+        },
+        body: JSON.stringify({model, messages}),
+        signal: controller.signal
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw Error('OpenAI API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
+      const text = (json?.choices?.[0]?.message?.content || '').trim();
+      if (!text) throw Error('OpenAI API 回傳內容為空');
+      return {state: 'complete', text, model};
+    }
+
+    if (ai === 'Claude') {
+      const messages = [];
+      for (const h of history) {
+        if (!h || typeof h.content !== 'string') continue;
+        messages.push({role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content});
+      }
+      if (images.length) {
+        const content = [];
+        for (const img of images) {
+          const {mimeType, base64} = parseDataUrl(img.dataUrl, img.type);
+          content.push({type: 'image', source: {type: 'base64', media_type: mimeType, data: base64}});
+        }
+        content.push({type: 'text', text: promptText});
+        messages.push({role: 'user', content});
+      } else {
+        messages.push({role: 'user', content: promptText});
+      }
+      const payload = {model, max_tokens: 4096, messages};
+      if (systemPrompt) payload.system = systemPrompt;
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01'
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw Error('Claude API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
+      const text = (json?.content || []).filter(b => b?.type === 'text').map(b => b.text).join('\n').trim();
+      if (!text) throw Error('Claude API 回傳內容為空');
+      return {state: 'complete', text, model};
+    }
+
+    if (ai === 'Gemini') {
+      const contents = [];
+      for (const h of history) {
+        if (!h || typeof h.content !== 'string') continue;
+        contents.push({
+          role: h.role === 'assistant' ? 'model' : 'user',
+          parts: [{text: h.content}]
+        });
+      }
+      const userParts = [];
+      for (const img of images) {
+        const {mimeType, base64} = parseDataUrl(img.dataUrl, img.type);
+        userParts.push({inline_data: {mime_type: mimeType, data: base64}});
+      }
+      userParts.push({text: promptText});
+      contents.push({role: 'user', parts: userParts});
+      const payload = {contents};
+      if (systemPrompt) payload.system_instruction = {parts: [{text: systemPrompt}]};
+      const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw Error('Gemini API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
+      const parts = json?.candidates?.[0]?.content?.parts || [];
+      const text = parts.map(p => p?.text || '').filter(Boolean).join('\n').trim();
+      if (!text) throw Error('Gemini API 回傳內容為空');
+      return {state: 'complete', text, model};
+    }
+
+    throw Error('未知 AI 平台');
+  } catch (error) {
+    if (error?.name === 'AbortError') throw Error(ai + ' 官方 API 回應逾時（超過 120 秒）');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function handle(m, sender) {
   dashboard(sender);
   if (m.action === 'hello') return {version:chrome.runtime.getManifest().version,build:'single-execution-diagnostics'};
   if (m.action === 'diagnostics') return {entries:await get('diagnostics:'+sender.tab.id) || []};
   if (m.action === 'fetchUrl') return fetchWebpage(m.url);
+  if (m.action === 'apiChat') return callOfficialApi(m);
   if (!Object.hasOwn(urls,m.ai) || !/^[\w-]{1,80}$/.test(m.workspace || '')) throw Error('回合參數不符');
   const scope = 'tab:'+sender.tab.id+':'+m.workspace+':'+m.ai;
   return serial(scope,async () => {
