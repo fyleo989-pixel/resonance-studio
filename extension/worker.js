@@ -113,6 +113,23 @@ function sanitizeImages(images) {
     };
   });
 }
+function sanitizeFiles(files) {
+  if (!Array.isArray(files) || !files.length) return [];
+  if (files.length > 4) throw Error('單次最多附加 4 個檔案');
+  return files.map((file, index) => {
+    if (!file || typeof file.dataUrl !== 'string' || !/^data:[^;]*;base64,/i.test(file.dataUrl)) {
+      throw Error('檔案編碼格式不符');
+    }
+    if (file.dataUrl.length > 15 * 1024 * 1024) {
+      throw Error('單個檔案過大（上限約 10 MB），請縮小後再試');
+    }
+    return {
+      name: typeof file.name === 'string' && file.name.trim() ? file.name.trim().slice(0, 120) : 'file-' + (index + 1),
+      type: typeof file.type === 'string' && file.type.trim() ? file.type.trim().slice(0, 100) : 'application/octet-stream',
+      dataUrl: file.dataUrl
+    };
+  });
+}
 function safeResumeUrl(ai, resumeUrl) {
   if (!resumeUrl || typeof resumeUrl !== 'string') return null;
   try {
@@ -290,6 +307,8 @@ async function callOfficialApi(m) {
   if (!apiKey) throw Error('請先設定 ' + ai + ' 的官方 API Key');
   if (!model) throw Error('請先設定 ' + ai + ' 的模型名稱');
   const images = sanitizeImages(m.images);
+  const files = sanitizeFiles(m.files);
+  const pdfFiles = files.filter(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
   const promptText = typeof m.prompt === 'string' ? m.prompt : '';
   const systemPrompt = typeof m.systemPrompt === 'string' ? m.systemPrompt : '';
   const history = Array.isArray(m.apiMessages) ? m.apiMessages : [];
@@ -304,8 +323,11 @@ async function callOfficialApi(m) {
         if (!h || typeof h.content !== 'string') continue;
         messages.push({role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content});
       }
-      if (images.length) {
+      if (images.length || pdfFiles.length) {
         const content = [{type: 'text', text: promptText}];
+        for (const f of pdfFiles) {
+          content.push({type: 'file', file: {filename: f.name, file_data: f.dataUrl}});
+        }
         for (const img of images) {
           content.push({type: 'image_url', image_url: {url: img.dataUrl}});
         }
@@ -335,8 +357,12 @@ async function callOfficialApi(m) {
         if (!h || typeof h.content !== 'string') continue;
         messages.push({role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content});
       }
-      if (images.length) {
+      if (images.length || pdfFiles.length) {
         const content = [];
+        for (const f of pdfFiles) {
+          const {base64} = parseDataUrl(f.dataUrl, 'application/pdf');
+          content.push({type: 'document', source: {type: 'base64', media_type: 'application/pdf', data: base64}});
+        }
         for (const img of images) {
           const {mimeType, base64} = parseDataUrl(img.dataUrl, img.type);
           content.push({type: 'image', source: {type: 'base64', media_type: mimeType, data: base64}});
@@ -375,6 +401,10 @@ async function callOfficialApi(m) {
         });
       }
       const userParts = [];
+      for (const f of pdfFiles) {
+        const {base64} = parseDataUrl(f.dataUrl, 'application/pdf');
+        userParts.push({inline_data: {mime_type: 'application/pdf', data: base64}});
+      }
       for (const img of images) {
         const {mimeType, base64} = parseDataUrl(img.dataUrl, img.type);
         userParts.push({inline_data: {mime_type: mimeType, data: base64}});
@@ -473,6 +503,7 @@ async function handle(m, sender) {
         throw Error('提示詞格式不符');
       }
       const images = sanitizeImages(m.images);
+      const files = sanitizeFiles(m.files);
       const existing = await get(jobKey);
       if (existing) {
         if (existing.tabId !== tab.id || existing.scope !== scope) throw Error('回合歸屬不符');
@@ -487,13 +518,13 @@ async function handle(m, sender) {
       await put(jobKey,job);
       try {
         try {
-          await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images},expectedOrigin);
+          await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files},expectedOrigin);
         } catch (firstError) {
           if (/無法填入提示詞|\[INPUT_VALUE_RESET\]/.test(firstError.message)) {
             await chrome.tabs.update(tab.id,{active:true});
             await chrome.windows.update(tab.windowId,{focused:true});
             await new Promise(resolve=>setTimeout(resolve,350));
-            await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images},expectedOrigin);
+            await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files},expectedOrigin);
           } else {
             throw firstError;
           }

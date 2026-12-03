@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.5.4">
+<link rel="stylesheet" href="style.css?v=0.5.5">
 </head>
 <body>
 <div class="layout">
@@ -18,9 +18,9 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.5.4" download>下載 Edge 連接器 v0.5.4</a>
+<a href="connector.zip?v=0.5.5" download>下載 Edge 連接器 v0.5.5</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.5.4</small>
+<small>共鳴 Web · v0.5.5</small>
 </div>
 </aside>
 <main>
@@ -52,11 +52,12 @@
 <button id="closeUrlBar" class="secondary" type="button">關閉</button>
 </div>
 <label class="sr-only" for="question">討論問題</label>
-<textarea id="question" rows="2" placeholder="提出問題，讓不同的觀點在這裡相遇…（支援直接貼上或拖放圖片）"></textarea>
+<textarea id="question" rows="2" placeholder="提出問題，讓不同的觀點在這裡相遇…（支援直接貼上圖片或拖放任意檔案）"></textarea>
 <div class="composebar">
 <div class="compose-tools">
 <button id="toggleUrlBar" class="secondary tool-btn" type="button" title="附加網站連結並擷取內容">＋ 網站</button>
 <label class="secondary tool-btn file-btn" title="附加圖片（也支援拖放或 Ctrl+V 貼上）">＋ 圖片<input id="imageInput" type="file" accept="image/*" multiple></label>
+<label class="secondary tool-btn file-btn" title="附加檔案（PDF、Word、Excel、CSV、TXT、程式碼等，也可直接拖放）">＋ 檔案<input id="fileInput" type="file" multiple></label>
 <button id="copyDraftPrompt" class="secondary tool-btn" type="button" title="複製即將送出的完整提示詞">複製提示詞</button>
 </div>
 <span id="flowHint">依所選順序交流觀點</span>
@@ -111,6 +112,6 @@
 <a href="setup.html">安裝與使用說明</a>
 </aside>
 </div>
-<script src="app.js?v=0.5.4"></script>
+<script src="app.js?v=0.5.5"></script>
 </body>
 </html>

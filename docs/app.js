@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.5.4', steps: localDiagnostics, connector: result.entries
+      website: '0.5.5', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -79,6 +79,7 @@ let working = false;
 let execution = 0;
 let draftUrls = [];
 let draftImages = [];
+let draftFiles = [];
 let draggingAi = null;
 
 const uuid = () => crypto.randomUUID();
@@ -200,7 +201,20 @@ if (!data) {
 const room = () => data.rooms.find(r => r.id === data.active);
 function status(text) { $('status').textContent = text; }
 function save() {
-  try { localStorage.setItem(key, JSON.stringify(data)); }
+  // 寫入 localStorage 時不保存大型二進位檔案的 dataUrl，避免超過瀏覽器 5MB 儲存上限
+  const payload = data.run ? {
+    ...data,
+    run: {
+      ...data.run,
+      files: Array.isArray(data.run.files)
+        ? data.run.files.map(({name, type, size, textContent}) => ({name, type, size, textContent}))
+        : undefined,
+      images: Array.isArray(data.run.images)
+        ? data.run.images.map(({name, type, thumbUrl}) => ({name, type, thumbUrl}))
+        : undefined
+    }
+  } : data;
+  try { localStorage.setItem(key, JSON.stringify(payload)); }
   catch { throw Error('瀏覽器儲存空間不足，請先匯出備份或減少附圖'); }
 }
 function node(tag, className, text) {
@@ -254,7 +268,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.5.4，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.5.5，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -289,11 +303,11 @@ async function check() {
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4'].includes(connectorVersion);
-    if (connection && connectorVersion !== '0.5.4') {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.4 保留表格與原始格式）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5'].includes(connectorVersion);
+    if (connection && connectorVersion !== '0.5.5') {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.5 支援附加檔案）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.4';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.5';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -303,11 +317,18 @@ async function check() {
   }
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
 function renderAttachments() {
   const box = $('attachments');
   if (!box) return;
   box.replaceChildren();
-  const hasAny = draftUrls.length > 0 || draftImages.length > 0;
+  const hasAny = draftUrls.length > 0 || draftImages.length > 0 || draftFiles.length > 0;
   box.hidden = !hasAny;
   if (!hasAny) return;
   for (let i = 0; i < draftUrls.length; i++) {
@@ -321,6 +342,20 @@ function renderAttachments() {
     remove.title = '移除網站';
     remove.disabled = !!data.run;
     remove.onclick = () => { draftUrls.splice(i, 1); renderAttachments(); };
+    chip.append(title, badge, remove);
+    box.append(chip);
+  }
+  for (let i = 0; i < draftFiles.length; i++) {
+    const f = draftFiles[i];
+    const chip = node('div', 'att-chip');
+    const title = node('span', '', '📄 ' + f.name);
+    title.title = f.name + '（' + formatBytes(f.size) + '）';
+    const badge = node('small', '', f.textContent ? formatBytes(f.size) + ' · 文字' : formatBytes(f.size));
+    const remove = node('button', 'att-remove', '×');
+    remove.type = 'button';
+    remove.title = '移除檔案';
+    remove.disabled = !!data.run;
+    remove.onclick = () => { draftFiles.splice(i, 1); renderAttachments(); };
     chip.append(title, badge, remove);
     box.append(chip);
   }
@@ -693,6 +728,7 @@ function render() {
       renderMarkdown(body, message.text);
     }
     if ((Array.isArray(message.urls) && message.urls.length) ||
+        (Array.isArray(message.files) && message.files.length) ||
         (Array.isArray(message.images) && message.images.length)) {
       const attWrap = node('div', 'msg-attachments');
       for (const u of message.urls || []) {
@@ -701,6 +737,10 @@ function render() {
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         attWrap.append(link);
+      }
+      for (const f of message.files || []) {
+        const badge = node('span', 'msg-file', '📄 ' + f.name + (f.size ? '（' + formatBytes(f.size) + '）' : ''));
+        attWrap.append(badge);
       }
       for (const img of message.images || []) {
         if (!img.thumbUrl) continue;
@@ -943,6 +983,10 @@ function render() {
     $('imageInput').disabled = !!run;
     $('imageInput').parentElement?.classList?.toggle('disabled', !!run);
   }
+  if ($('fileInput')) {
+    $('fileInput').disabled = !!run;
+    $('fileInput').parentElement?.classList?.toggle('disabled', !!run);
+  }
   $('roundLabel').textContent = run ? '回合 ' + (run.index + 1) + ' / ' + run.queue.length : '';
   $('flowHint').textContent = r.flow === 'independent' ? '同一問題，各自回答一次' : '依所選順序交流觀點';
   renderApiInputs();
@@ -983,7 +1027,7 @@ function formatMessagesWithinBudget(messages, budget = MAX_CONTEXT_CHARS) {
   return kept.join('\n\n');
 }
 
-function formatAttachmentsBlock(urls, imageCount) {
+function formatAttachmentsBlock(urls, imageCount, files, includeFileText = true) {
   const sections = [];
   if (Array.isArray(urls) && urls.length) {
     let remaining = MAX_TOTAL_URL_CHARS;
@@ -999,6 +1043,20 @@ function formatAttachmentsBlock(urls, imageCount) {
     });
     sections.push('參考網站：\n' + items.join('\n\n'));
   }
+  if (Array.isArray(files) && files.length) {
+    let remaining = 8000;
+    const items = files.map((f, idx) => {
+      const head = (idx + 1) + '. ' + f.name + (f.size ? '（' + formatBytes(f.size) + '）' : '');
+      if (includeFileText && f.textContent && remaining > 200) {
+        const take = Math.min(4000, remaining);
+        const excerpt = f.textContent.slice(0, take);
+        remaining -= excerpt.length;
+        return head + '\n【檔案內容】\n' + excerpt + (f.textContent.length > take ? '\n…（內容已截斷以控管長度）' : '');
+      }
+      return head + '（請一併檢視此附加檔案內容）';
+    });
+    sections.push('附加檔案：\n' + items.join('\n\n'));
+  }
   if (imageCount > 0) {
     sections.push('附加圖片：本次提問另附 ' + imageCount + ' 張圖片，請一併檢視圖片內容後回答。');
   }
@@ -1012,8 +1070,9 @@ function promptFor(run, ai, round, options = {}) {
   const prevState = r.aiState?.[ai];
   const isContinued = Boolean(options.continued && prevState && prevState.lastSyncedCount > 0);
   const hasNewAttachmentForAi = !isContinued || (typeof run.userMsgIndex === 'number' && run.userMsgIndex >= prevState.lastSyncedCount);
+  const includeFileText = options.includeFileText !== false;
   const attachmentBlock = hasNewAttachmentForAi
-    ? formatAttachmentsBlock(run.urls, Array.isArray(run.images) ? run.images.length : 0)
+    ? formatAttachmentsBlock(run.urls, Array.isArray(run.images) ? run.images.length : 0, run.files, includeFileText)
     : '';
 
   if (run.flow === 'independent') {
@@ -1073,16 +1132,20 @@ function parseDataUrlBrowser(dataUrl, fallbackMime = 'image/png') {
 }
 
 async function callOfficialApiDirect(payload) {
-  const {ai, apiKey, model, prompt, systemPrompt, apiMessages, images} = payload;
+  const {ai, apiKey, model, prompt, systemPrompt, apiMessages, images, files} = payload;
   const history = Array.isArray(apiMessages) ? apiMessages : [];
   const imgs = Array.isArray(images) ? images : [];
+  const pdfFiles = (Array.isArray(files) ? files : []).filter(f => f?.dataUrl && (f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '')));
 
   if (ai === 'ChatGPT') {
     const messages = [];
     if (systemPrompt) messages.push({role: 'system', content: systemPrompt});
     for (const h of history) messages.push({role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content});
-    if (imgs.length) {
-      messages.push({role: 'user', content: [{type: 'text', text: prompt}, ...imgs.map(i => ({type: 'image_url', image_url: {url: i.dataUrl}}))]});
+    if (imgs.length || pdfFiles.length) {
+      const content = [{type: 'text', text: prompt}];
+      for (const f of pdfFiles) content.push({type: 'file', file: {filename: f.name, file_data: f.dataUrl}});
+      for (const i of imgs) content.push({type: 'image_url', image_url: {url: i.dataUrl}});
+      messages.push({role: 'user', content});
     } else {
       messages.push({role: 'user', content: prompt});
     }
@@ -1100,11 +1163,16 @@ async function callOfficialApiDirect(payload) {
 
   if (ai === 'Claude') {
     const messages = history.map(h => ({role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content}));
-    if (imgs.length) {
-      const content = imgs.map(i => {
+    if (imgs.length || pdfFiles.length) {
+      const content = [];
+      for (const f of pdfFiles) {
+        const {base64} = parseDataUrlBrowser(f.dataUrl, 'application/pdf');
+        content.push({type: 'document', source: {type: 'base64', media_type: 'application/pdf', data: base64}});
+      }
+      for (const i of imgs) {
         const {mimeType, base64} = parseDataUrlBrowser(i.dataUrl, i.type);
-        return {type: 'image', source: {type: 'base64', media_type: mimeType, data: base64}};
-      });
+        content.push({type: 'image', source: {type: 'base64', media_type: mimeType, data: base64}});
+      }
       content.push({type: 'text', text: prompt});
       messages.push({role: 'user', content});
     } else {
@@ -1131,10 +1199,15 @@ async function callOfficialApiDirect(payload) {
 
   if (ai === 'Gemini') {
     const contents = history.map(h => ({role: h.role === 'assistant' ? 'model' : 'user', parts: [{text: h.content}]}));
-    const parts = imgs.map(i => {
+    const parts = [];
+    for (const f of pdfFiles) {
+      const {base64} = parseDataUrlBrowser(f.dataUrl, 'application/pdf');
+      parts.push({inline_data: {mime_type: 'application/pdf', data: base64}});
+    }
+    for (const i of imgs) {
       const {mimeType, base64} = parseDataUrlBrowser(i.dataUrl, i.type);
-      return {inline_data: {mime_type: mimeType, data: base64}};
-    });
+      parts.push({inline_data: {mime_type: mimeType, data: base64}});
+    }
     parts.push({text: prompt});
     contents.push({role: 'user', parts});
     const body = {contents};
@@ -1164,15 +1237,17 @@ async function runOfficialApiTurn(r, run, turn) {
   const systemPrompt = '你是《共鳴》的平等討論參與者 ' + turn.ai + '。' + lengthGuidance(r.replyLength) +
     '\n' + backgroundText(r);
   const apiMessages = buildApiHistory(r, turn.ai, run);
-  // API 回合使用乾淨正文（不加 〔共鳴回合 UUID〕）
-  const prompt = turn.prompt || promptFor(run, turn.ai, turn.round, {continued: false});
+  // API 回合使用乾淨正文（不加 〔共鳴回合 UUID〕），並自動附上文字檔內容
+  const prompt = turn.prompt || promptFor(run, turn.ai, turn.round, {continued: false, includeFileText: true});
   const shouldAttachImages = Array.isArray(run.images) && run.images.length > 0 && !run.imagesSent?.[turn.ai];
-  const images = shouldAttachImages ? run.images.map(({name, type, dataUrl}) => ({name, type, dataUrl})) : [];
-  const payload = {ai: turn.ai, apiKey, model, prompt, systemPrompt, apiMessages, images};
+  const shouldAttachFiles = Array.isArray(run.files) && run.files.length > 0 && !run.filesSent?.[turn.ai];
+  const images = shouldAttachImages ? run.images.filter(i => i.dataUrl).map(({name, type, dataUrl}) => ({name, type, dataUrl})) : [];
+  const files = shouldAttachFiles ? run.files.filter(f => f.dataUrl).map(({name, type, dataUrl}) => ({name, type, dataUrl})) : [];
+  const payload = {ai: turn.ai, apiKey, model, prompt, systemPrompt, apiMessages, images, files};
 
   status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
   let result;
-  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4'].includes(connectorVersion)) {
+  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5'].includes(connectorVersion)) {
     result = await rpc('apiChat', payload, 125000);
   } else {
     result = await callOfficialApiDirect(payload);
@@ -1181,6 +1256,10 @@ async function runOfficialApiTurn(r, run, turn) {
     run.imagesSent = run.imagesSent || {};
     run.imagesSent[turn.ai] = true;
   }
+  if (shouldAttachFiles) {
+    run.filesSent = run.filesSent || {};
+    run.filesSent[turn.ai] = true;
+  }
   return result;
 }
 
@@ -1188,7 +1267,7 @@ function buildDraftPrompt() {
   if (data.run?.current?.prompt) return data.run.current.prompt;
   const r = room();
   const q = $('question').value.trim();
-  const questionText = q || (draftUrls.length || draftImages.length ? '請檢視附上的網站或圖片內容，提出你的分析與觀點。' : '');
+  const questionText = q || (draftUrls.length || draftImages.length || draftFiles.length ? '請檢視附上的網站、檔案或圖片內容，提出你的分析與觀點。' : '');
   if (!questionText) return '';
   const targetAi = r.participants[0] || r.order[0] || 'AI';
   const continued = Boolean(r.reuseChats && r.aiState?.[targetAi]?.lastSyncedCount > 0);
@@ -1199,7 +1278,8 @@ function buildDraftPrompt() {
     initialCount: r.messages.length,
     userMsgIndex: r.messages.length,
     urls: draftUrls,
-    images: draftImages
+    images: draftImages,
+    files: draftFiles
   };
   return promptFor(previewRun, targetAi, 1, {continued});
 }
@@ -1268,11 +1348,13 @@ async function processRun() {
       if (turnMode === 'manual') {
         if (!turn.prompt) {
           const prevState = r.aiState?.[turn.ai];
-          turn.prompt = promptFor(run, turn.ai, turn.round, {continued: Boolean(r.reuseChats && prevState?.lastSyncedCount > 0)});
+          turn.prompt = promptFor(run, turn.ai, turn.round, {continued: Boolean(r.reuseChats && prevState?.lastSyncedCount > 0), includeFileText: true});
           save();
         }
         run.paused = true;
-        showManual('【安全手動 · 零腳本注入】請按「複製提示詞」，親手貼到 ' + turn.ai + ' 官方分頁送出，再將完整回答貼回下方按「收錄回答並繼續」。');
+        const binaryFiles = (run.files || []).filter(f => !f.textContent).map(f => f.name);
+        const fileNote = binaryFiles.length ? '（若有附非純文字檔：' + binaryFiles.join('、') + '，請順手拖進該官方分頁）' : '';
+        showManual('【安全手動 · 零腳本注入】請按「複製提示詞」，親手貼到 ' + turn.ai + ' 官方分頁送出' + fileNote + '，再將完整回答貼回下方按「收錄回答並繼續」。');
         status('等待你手動完成 ' + turn.ai + ' 回合（零腳本注入）');
         if (connection) rpc('focusSelf', {}, 2500).catch(() => {});
         break;
@@ -1329,25 +1411,41 @@ async function processRun() {
 
         const inExistingChat = Boolean(probedPath);
         const isContinued = Boolean(wantReuse && prevState && prevState.lastSyncedCount > 0 && inExistingChat);
+        const shouldAttachImages = Array.isArray(run.images) && run.images.length > 0 && !run.imagesSent?.[turn.ai];
+        const shouldAttachFiles = Array.isArray(run.files) && run.files.length > 0 && !run.filesSent?.[turn.ai];
+        const uploadableFiles = shouldAttachFiles ? run.files.filter(f => f.dataUrl) : [];
         if (!turn.prompt) {
+          // 若將透過擴充功能直接上傳真實檔案，文字提示就不再重複貼入冗長檔案文字
           turn.prompt = '〔共鳴回合 ' + turn.job + '〕\n' +
-            promptFor(run, turn.ai, turn.round, {continued: isContinued});
+            promptFor(run, turn.ai, turn.round, {continued: isContinued, includeFileText: uploadableFiles.length === 0});
         }
         turn.stage = 'sending';
         save();
-        const shouldAttachImages = Array.isArray(run.images) && run.images.length > 0 && !run.imagesSent?.[turn.ai];
         const sendPayload = {ai: turn.ai, workspace: run.workspace, job: turn.job, prompt: turn.prompt};
         if (shouldAttachImages) {
-          sendPayload.images = run.images.map(({name, type, dataUrl}) => ({name, type, dataUrl}));
-          status('正在將提示詞與 ' + sendPayload.images.length + ' 張圖片送給 ' + turn.ai + '…');
+          sendPayload.images = run.images.filter(i => i.dataUrl).map(({name, type, dataUrl}) => ({name, type, dataUrl}));
+        }
+        if (uploadableFiles.length) {
+          sendPayload.files = uploadableFiles.map(({name, type, dataUrl}) => ({name, type, dataUrl}));
+        }
+        if (uploadableFiles.length || (sendPayload.images?.length)) {
+          const parts = [];
+          if (uploadableFiles.length) parts.push(uploadableFiles.length + ' 個檔案');
+          if (sendPayload.images?.length) parts.push(sendPayload.images.length + ' 張圖片');
+          status('正在將提示詞與 ' + parts.join('、') + ' 上傳給 ' + turn.ai + '…');
         } else if (isContinued) {
           status('正在將最新進展同步至 ' + turn.ai + ' 原對話框…');
         }
-        const result = await rpc('send', sendPayload, shouldAttachImages ? 45000 : 24000);
+        const timeoutMs = uploadableFiles.length ? 60000 : sendPayload.images?.length ? 45000 : 24000;
+        const result = await rpc('send', sendPayload, timeoutMs);
         if (!active()) break;
         if (shouldAttachImages) {
           run.imagesSent = run.imagesSent || {};
           run.imagesSent[turn.ai] = true;
+        }
+        if (shouldAttachFiles) {
+          run.filesSent = run.filesSent || {};
+          run.filesSent[turn.ai] = true;
         }
         turn.stage = result.state === 'sent' ? 'sent' : 'sending';
         save();
@@ -1491,14 +1589,58 @@ async function addImageFiles(fileList) {
   renderAttachments();
 }
 
+function isTextLikeFile(file) {
+  if (!file) return false;
+  if (file.type && (file.type.startsWith('text/') || /json|xml|javascript|csv|yaml|x-sh/.test(file.type))) return true;
+  return /\.(?:txt|md|markdown|csv|tsv|json|xml|ya?ml|html?|css|scss|js|mjs|cjs|ts|tsx|jsx|py|java|c|cpp|h|hpp|cs|go|rs|rb|php|sql|sh|ps1|bat|log|ini|toml|env)$/i.test(file.name || '');
+}
+
+async function addAttachmentFiles(fileList) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (!files.length) return;
+  const imgFiles = files.filter(f => f.type && f.type.startsWith('image/'));
+  const otherFiles = files.filter(f => !f.type || !f.type.startsWith('image/'));
+  if (imgFiles.length) await addImageFiles(imgFiles);
+  for (const file of otherFiles) {
+    if (draftFiles.length >= 4) {
+      status('單次最多附加 4 個檔案');
+      break;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      status('檔案「' + file.name + '」超過 10 MB 上限，已略過');
+      continue;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      let textContent = '';
+      if (isTextLikeFile(file) && file.size <= 2 * 1024 * 1024) {
+        try { textContent = (await file.text()).slice(0, 25000); } catch {}
+      }
+      const name = (file.name || ('file-' + (draftFiles.length + 1))).slice(0, 100);
+      draftFiles.push({
+        id: uuid(),
+        name,
+        type: file.type || 'application/octet-stream',
+        size: file.size || 0,
+        dataUrl,
+        textContent
+      });
+      status('已附加檔案：' + name + '（' + formatBytes(file.size) + '）');
+    } catch (error) {
+      status('檔案讀取失敗：' + error.message);
+    }
+  }
+  renderAttachments();
+}
+
 $('start').onclick = () => {
   const r = room();
   let question = $('question').value.trim();
   if (data.run) return;
-  if (!question && (draftUrls.length || draftImages.length)) {
-    question = '請檢視附上的網站與圖片內容，提出你的分析與觀點。';
+  if (!question && (draftUrls.length || draftImages.length || draftFiles.length)) {
+    question = '請檢視附上的網站、檔案或圖片內容，提出你的分析與觀點。';
   }
-  if (!question) return status('請先輸入問題，或附上網站／圖片');
+  if (!question) return status('請先輸入問題，或附上網站／檔案／圖片');
   if (!r.participants.length) return status('請至少選一位 AI');
 
   const needsExtension = r.participants.some(ai => getAiMode(r, ai) === 'auto');
@@ -1521,23 +1663,26 @@ $('start').onclick = () => {
   if (r.flow === 'return' && r.participants.length > 1) queue.push({ai: r.participants[0], round: rounds + 1});
   const urlsSnapshot = draftUrls.map(({url, title, text, fetched}) => ({url, title, text, fetched}));
   const imagesSnapshot = draftImages.map(({name, type, dataUrl, thumbUrl}) => ({name, type, dataUrl, thumbUrl}));
+  const filesSnapshot = draftFiles.map(({name, type, size, dataUrl, textContent}) => ({name, type, size, dataUrl, textContent}));
   if (!r.sessionId) r.sessionId = uuid();
   const workspace = r.reuseChats ? r.sessionId : uuid();
   const userMsgIndex = r.messages.length;
   data.run = {
     roomId: r.id, workspace, question, flow: r.flow, mode: computeAggregateMode(r), queue, index: 0,
     initialCount: r.messages.length, userMsgIndex, history: r.messages.slice(-8), tabs: {}, current: null, paused: false,
-    urls: urlsSnapshot, images: imagesSnapshot, imagesSent: {}
+    urls: urlsSnapshot, images: imagesSnapshot, files: filesSnapshot, imagesSent: {}, filesSent: {}
   };
   r.messages.push({
     ai: '你', text: question,
     urls: urlsSnapshot.map(({url, title, fetched}) => ({url, title, fetched})),
+    files: filesSnapshot.map(({name, size, type}) => ({name, size, type})),
     images: imagesSnapshot.map(({name, thumbUrl}) => ({name, thumbUrl}))
   });
   if (r.name === '新討論室') r.name = question.slice(0, 28);
   $('question').value = '';
   draftUrls = [];
   draftImages = [];
+  draftFiles = [];
   if ($('urlBar')) $('urlBar').hidden = true;
   try { save(); processRun(); } catch (e) { status(e.message); }
 };
@@ -1618,6 +1763,12 @@ if ($('imageInput')) {
     $('imageInput').value = '';
   };
 }
+if ($('fileInput')) {
+  $('fileInput').onchange = async () => {
+    await addAttachmentFiles($('fileInput').files);
+    $('fileInput').value = '';
+  };
+}
 if ($('question')?.addEventListener) {
   $('question').addEventListener('paste', e => {
     const items = [...(e.clipboardData?.items || [])];
@@ -1644,7 +1795,7 @@ if ($('composeBox')?.addEventListener) {
     const files = e.dataTransfer?.files;
     if (files?.length) {
       e.preventDefault();
-      addImageFiles(files);
+      addAttachmentFiles(files);
     }
   });
 }
@@ -1672,6 +1823,7 @@ $('newRoom').onclick = () => {
   data.active = r.id;
   draftUrls = [];
   draftImages = [];
+  draftFiles = [];
   save();
   render();
 };

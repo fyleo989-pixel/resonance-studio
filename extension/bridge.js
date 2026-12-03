@@ -17,6 +17,7 @@
       resetTab: Boolean(m.resetTab),
       pinnedTabId: Number.isInteger(m.pinnedTabId) ? m.pinnedTabId : undefined,
       images: Array.isArray(m.images) ? m.images : undefined,
+      files: Array.isArray(m.files) ? m.files : undefined,
       apiKey: typeof m.apiKey === 'string' ? m.apiKey : undefined,
       model: typeof m.model === 'string' ? m.model : undefined,
       apiMessages: Array.isArray(m.apiMessages) ? m.apiMessages : undefined,
