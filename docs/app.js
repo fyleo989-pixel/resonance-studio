@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.5.9', steps: localDiagnostics, connector: result.entries
+      website: '0.6.0', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -268,7 +268,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.5.9，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.6.0，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -303,11 +303,11 @@ async function check() {
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8', '0.5.9'].includes(connectorVersion);
-    if (connection && connectorVersion !== '0.5.9') {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.9）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8', '0.5.9', '0.6.0'].includes(connectorVersion);
+    if (connection && connectorVersion !== '0.6.0') {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.6.0）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.9';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.6.0';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -1011,10 +1011,130 @@ function trimMessageText(text, maxChars = MAX_SINGLE_MSG_CHARS) {
   return s.slice(0, head).trimEnd() + '\n…（已省略中間部分以控管長度）…\n' + s.slice(-tail).trimStart();
 }
 
-function formatMessagesWithinBudget(messages, budget = MAX_CONTEXT_CHARS) {
+function stripInlineMarkdownForRelay(line) {
+  return (line || '')
+    // 圖片轉為簡短標記，避免超長圖片連結浪費預算或觸發編輯器異常
+    .replace(/!\[([^\]]*)\]\([^)\s]+\)/g, (_, alt) => {
+      const label = (alt || '').trim();
+      return label && label !== '圖片' ? '[附圖：' + label + ']' : '[附圖]';
+    })
+    // 連結保留標題；短網址一併保留，過長追蹤網址僅留文字
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+      const cleanLabel = label.trim();
+      if (!cleanLabel || cleanLabel === url) return url;
+      return url.length <= 90 ? cleanLabel + '（' + url + '）' : cleanLabel;
+    })
+    .replace(/``([^`]+)``/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/~~([^~\n]+)~~/g, '$1')
+    .replace(/(^|[\s(（「【])\*([^*\n]+)\*(?=[\s.,!?;:）)」】]|$)/g, '$1$2');
+}
+
+function markdownToPlainForRelay(markdown) {
+  const lines = (markdown || '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      if (out.length && out[out.length - 1] !== '') out.push('');
+      i++;
+      continue;
+    }
+
+    // 1. 圍欄程式碼區塊：保留程式碼原文，外殼改純文字標記避免編輯器重解析
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/);
+    if (fenceMatch) {
+      const fence = fenceMatch[1];
+      const lang = fenceMatch[2] || '';
+      out.push(lang ? '【程式碼：' + lang + '】' : '【程式碼】');
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith(fence[0].repeat(fence.length))) {
+        out.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      out.push('【程式碼結束】');
+      continue;
+    }
+
+    // 2. 分隔線略過
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      if (out.length && out[out.length - 1] !== '') out.push('');
+      i++;
+      continue;
+    }
+
+    // 3. Markdown 表格：轉為易讀的「表頭：內容｜...」純文字列，不留 |---| 語法
+    if (line.includes('|') && i + 1 < lines.length && parseTableAlignments(lines[i + 1])) {
+      const headers = splitTableRow(line).map(c => stripInlineMarkdownForRelay(c).trim());
+      i += 2;
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        const cells = splitTableRow(lines[i]).map(c => stripInlineMarkdownForRelay(c).trim());
+        const pairs = [];
+        const len = Math.max(headers.length, cells.length);
+        for (let c = 0; c < len; c++) {
+          const val = cells[c] || '';
+          if (!val) continue;
+          const h = headers[c] || '';
+          pairs.push(h ? h + '：' + val : val);
+        }
+        if (pairs.length) out.push('・' + pairs.join('｜'));
+        i++;
+      }
+      continue;
+    }
+
+    // 4. 標題：去掉 # 井號，保留文字
+    const headingMatch = line.match(/^\s*#{1,6}\s+(.+?)\s*#*$/);
+    if (headingMatch) {
+      out.push('【' + stripInlineMarkdownForRelay(headingMatch[1]).trim() + '】');
+      i++;
+      continue;
+    }
+
+    // 5. 引用區塊：去掉 > 符號
+    if (/^\s*>\s?/.test(line)) {
+      out.push(stripInlineMarkdownForRelay(line.replace(/^\s*>\s?/, '')));
+      i++;
+      continue;
+    }
+
+    // 6. 清單：改用全形「・」或「1、」，避免觸發網頁版富文本編輯器自動轉清單而吃掉前綴
+    const listMatch = line.match(/^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/);
+    if (listMatch) {
+      const indent = listMatch[1].length >= 2 ? '　' : '';
+      let content = listMatch[4];
+      const checkMatch = content.match(/^\[( |x|X)\]\s+(.*)$/);
+      if (checkMatch) {
+        const mark = checkMatch[1].toLowerCase() === 'x' ? '☑ ' : '☐ ';
+        out.push(indent + mark + stripInlineMarkdownForRelay(checkMatch[2]));
+      } else if (listMatch[3]) {
+        out.push(indent + listMatch[3] + '、' + stripInlineMarkdownForRelay(content));
+      } else {
+        out.push(indent + '・' + stripInlineMarkdownForRelay(content));
+      }
+      i++;
+      continue;
+    }
+
+    // 7. 一般文字行
+    out.push(stripInlineMarkdownForRelay(line));
+    i++;
+  }
+
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function formatMessagesWithinBudget(messages, budget = MAX_CONTEXT_CHARS, options = {}) {
+  const plain = Boolean(options.plain);
   const formatted = messages.map(m => {
     const speaker = m.ai === '你' ? '使用者' : m.ai;
-    return speaker + '：' + trimMessageText(m.text);
+    const raw = plain && m.ai !== '你' ? markdownToPlainForRelay(m.text) : m.text;
+    return speaker + '：' + trimMessageText(raw);
   });
   const kept = [];
   let total = 0;
@@ -1084,9 +1204,10 @@ function promptFor(run, ai, round, options = {}) {
     return '請以繁體中文獨立回答以下問題。' + guide + '\n\n問題：' + run.question + attachmentBlock + '\n\n' + bg;
   }
 
+  const plainRelay = Boolean(options.plainRelay);
   if (isContinued) {
     const newMsgs = r.messages.slice(prevState.lastSyncedCount).filter(m => m.ai !== ai);
-    const deltaBlock = formatMessagesWithinBudget(newMsgs, MAX_CONTEXT_CHARS);
+    const deltaBlock = formatMessagesWithinBudget(newMsgs, MAX_CONTEXT_CHARS, {plain: plainRelay});
     const bgUpdate = prevState.lastBackground !== bg ? '\n\n【專案背景／決策備註已更新】\n' + bg : '';
     return '接續我們在《共鳴》的同一個討論，目前進入第 ' + round + ' 輪回應。' +
       '你原本的記憶仍保留在上方對話中，以下只提供你上次發言後的新進展。請以繁體中文回應並修正或補充你的判斷。' + guide +
@@ -1095,7 +1216,7 @@ function promptFor(run, ai, round, options = {}) {
   }
 
   const priorMsgs = [...run.history, ...r.messages.slice(run.initialCount).filter(m => m.ai !== '你')];
-  const context = formatMessagesWithinBudget(priorMsgs, MAX_CONTEXT_CHARS);
+  const context = formatMessagesWithinBudget(priorMsgs, MAX_CONTEXT_CHARS, {plain: plainRelay});
   return '你是《共鳴》的平等討論參與者 ' + ai + '。請以繁體中文提出判斷，回應已有觀點與理由。' + guide +
     ' 目前為第 ' + round + ' 輪，最終決策由使用者做出。\n\n問題：' +
     run.question + attachmentBlock + '\n\n' + bg + '\n\n討論紀錄：\n' + (context || '尚無其他意見');
@@ -1247,7 +1368,7 @@ async function runOfficialApiTurn(r, run, turn) {
 
   status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
   let result;
-  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8', '0.5.9'].includes(connectorVersion)) {
+  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8', '0.5.9', '0.6.0'].includes(connectorVersion)) {
     result = await rpc('apiChat', payload, 125000);
   } else {
     result = await callOfficialApiDirect(payload);
@@ -1281,7 +1402,7 @@ function buildDraftPrompt() {
     images: draftImages,
     files: draftFiles
   };
-  return promptFor(previewRun, targetAi, 1, {continued});
+  return promptFor(previewRun, targetAi, 1, {continued, plainRelay: getAiMode(r, targetAi) !== 'api'});
 }
 
 function showManual(message) {
@@ -1333,10 +1454,10 @@ async function processRun() {
         const defaultContinued = Boolean(r.reuseChats && prevState && prevState.lastSyncedCount > 0);
         let initialPrompt = '';
         if (turnMode === 'manual') {
-          // 安全手動模式：不附 〔共鳴回合 UUID〕，保持純自然提問
-          initialPrompt = promptFor(run, turn.ai, turn.round, {continued: defaultContinued});
+          // 安全手動模式：不附 〔共鳴回合 UUID〕，轉傳紀錄轉乾淨純文字方便貼入官方網頁
+          initialPrompt = promptFor(run, turn.ai, turn.round, {continued: defaultContinued, includeFileText: true, plainRelay: true});
         } else if (turnMode === 'api') {
-          initialPrompt = promptFor(run, turn.ai, turn.round, {continued: false});
+          initialPrompt = promptFor(run, turn.ai, turn.round, {continued: false, includeFileText: true, plainRelay: false});
         }
         run.current = {...turn, job, mode: turnMode, stage: 'new', prompt: initialPrompt};
         save();
@@ -1348,7 +1469,7 @@ async function processRun() {
       if (turnMode === 'manual') {
         if (!turn.prompt) {
           const prevState = r.aiState?.[turn.ai];
-          turn.prompt = promptFor(run, turn.ai, turn.round, {continued: Boolean(r.reuseChats && prevState?.lastSyncedCount > 0), includeFileText: true});
+          turn.prompt = promptFor(run, turn.ai, turn.round, {continued: Boolean(r.reuseChats && prevState?.lastSyncedCount > 0), includeFileText: true, plainRelay: true});
           save();
         }
         run.paused = true;
@@ -1415,9 +1536,9 @@ async function processRun() {
         const shouldAttachFiles = Array.isArray(run.files) && run.files.length > 0 && !run.filesSent?.[turn.ai];
         const uploadableFiles = shouldAttachFiles ? run.files.filter(f => f.dataUrl) : [];
         if (!turn.prompt) {
-          // 若將透過擴充功能直接上傳真實檔案，文字提示就不再重複貼入冗長檔案文字
+          // 網頁版轉傳自動將先前 AI 回覆轉為乾淨純文字（共鳴畫面仍保留圖文並茂與表格），避免富文本編輯器轉譯落差
           turn.prompt = '〔共鳴回合 ' + turn.job + '〕\n' +
-            promptFor(run, turn.ai, turn.round, {continued: isContinued, includeFileText: uploadableFiles.length === 0});
+            promptFor(run, turn.ai, turn.round, {continued: isContinued, includeFileText: uploadableFiles.length === 0, plainRelay: true});
         }
         turn.stage = 'sending';
         save();
