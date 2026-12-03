@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.5.3', steps: localDiagnostics, connector: result.entries
+      website: '0.5.4', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -254,7 +254,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.5.3，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.5.4，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -289,11 +289,11 @@ async function check() {
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3'].includes(connectorVersion);
-    if (connection && connectorVersion !== '0.5.3') {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.3 支援固定分頁）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4'].includes(connectorVersion);
+    if (connection && connectorVersion !== '0.5.4') {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.4 保留表格與原始格式）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.3';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.4';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -366,6 +366,269 @@ function renderApiInputs() {
   }
 }
 
+function splitTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && s[i + 1] === '|') {
+      cur += '|';
+      i++;
+    } else if (s[i] === '|') {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += s[i];
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseTableAlignments(line) {
+  const cells = splitTableRow(line);
+  if (!cells.length) return null;
+  const aligns = [];
+  for (const c of cells) {
+    if (!/^:?-{2,}:?$/.test(c.replace(/\s+/g, ''))) return null;
+    const t = c.replace(/\s+/g, '');
+    if (t.startsWith(':') && t.endsWith(':')) aligns.push('center');
+    else if (t.endsWith(':')) aligns.push('right');
+    else aligns.push('left');
+  }
+  return aligns;
+}
+
+function appendInlineMarkdown(parent, text) {
+  const tokenRe = /!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|``([^`]+)``|`([^`\n]+)`|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(https?:\/\/[^\s<>()]+[^\s<>().,;!?'"\]])/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    if (match[2] !== undefined) {
+      // 圖片 ![alt](src)
+      const alt = match[1] || '圖片';
+      const src = match[2];
+      if (/^(?:https?:\/\/|data:image\/)/i.test(src)) {
+        const img = node('img', 'md-img');
+        img.src = src;
+        img.alt = alt;
+        img.loading = 'lazy';
+        if (/^https?:\/\//i.test(src)) {
+          const link = node('a', 'md-img-link');
+          link.href = src;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.append(img);
+          parent.append(link);
+        } else {
+          parent.append(img);
+        }
+      } else {
+        parent.append(document.createTextNode(match[0]));
+      }
+    } else if (match[4] !== undefined) {
+      // 連結 [label](url)
+      const a = node('a', 'md-link', match[3]);
+      a.href = match[4];
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      parent.append(a);
+    } else if (match[5] !== undefined || match[6] !== undefined) {
+      // 行內程式碼
+      parent.append(node('code', 'md-inline-code', (match[5] ?? match[6]).trim()));
+    } else if (match[7] !== undefined) {
+      const strong = node('strong');
+      strong.append(node('em', '', match[7]));
+      parent.append(strong);
+    } else if (match[8] !== undefined) {
+      parent.append(node('strong', '', match[8]));
+    } else if (match[9] !== undefined) {
+      parent.append(node('del', '', match[9]));
+    } else if (match[10] !== undefined) {
+      parent.append(node('em', '', match[10]));
+    } else if (match[11] !== undefined) {
+      const a = node('a', 'md-link', match[11]);
+      a.href = match[11];
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      parent.append(a);
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parent.append(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function renderMarkdown(container, markdown) {
+  const lines = (markdown || '').replace(/\r\n?/g, '\n').split('\n');
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+
+    // 1. 圍欄程式碼區塊（``` 或 ~~~~）
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/);
+    if (fenceMatch) {
+      const fence = fenceMatch[1];
+      const lang = fenceMatch[2] || '';
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith(fence[0].repeat(fence.length))) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const codeText = codeLines.join('\n');
+      const wrap = node('div', 'md-code-block');
+      const bar = node('div', 'md-code-bar');
+      bar.append(node('span', 'md-code-lang', lang || 'code'));
+      const copyBtn = node('button', 'mini-btn', '複製程式碼');
+      copyBtn.type = 'button';
+      copyBtn.onclick = () => copyText(codeText, '已複製程式碼');
+      bar.append(copyBtn);
+      const pre = node('pre');
+      pre.append(node('code', '', codeText));
+      wrap.append(bar, pre);
+      container.append(wrap);
+      continue;
+    }
+
+    // 2. 標題（# ~ ######）
+    const headingMatch = line.match(/^\s*(#{1,6})\s+(.+?)\s*#*$/);
+    if (headingMatch) {
+      const level = Math.min(6, Math.max(1, headingMatch[1].length));
+      const h = node('h' + level, 'md-h md-h' + level);
+      appendInlineMarkdown(h, headingMatch[2]);
+      container.append(h);
+      i++;
+      continue;
+    }
+
+    // 3. 分隔線
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      container.append(node('hr', 'md-hr'));
+      i++;
+      continue;
+    }
+
+    // 4. GFM 表格
+    if (line.includes('|') && i + 1 < lines.length) {
+      const aligns = parseTableAlignments(lines[i + 1]);
+      if (aligns) {
+        const headerCells = splitTableRow(line);
+        const colCount = Math.max(headerCells.length, aligns.length);
+        const tableWrap = node('div', 'md-table-wrap');
+        const table = node('table', 'md-table');
+        const thead = node('thead');
+        const headRow = node('tr');
+        for (let c = 0; c < colCount; c++) {
+          const th = node('th');
+          if (aligns[c]) th.style.textAlign = aligns[c];
+          appendInlineMarkdown(th, headerCells[c] || '');
+          headRow.append(th);
+        }
+        thead.append(headRow);
+        table.append(thead);
+        const tbody = node('tbody');
+        i += 2;
+        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+          const rowCells = splitTableRow(lines[i]);
+          const tr = node('tr');
+          for (let c = 0; c < colCount; c++) {
+            const td = node('td');
+            if (aligns[c]) td.style.textAlign = aligns[c];
+            appendInlineMarkdown(td, rowCells[c] || '');
+            tr.append(td);
+          }
+          tbody.append(tr);
+          i++;
+        }
+        table.append(tbody);
+        tableWrap.append(table);
+        container.append(tableWrap);
+        continue;
+      }
+    }
+
+    // 5. 引用區塊（>）
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
+        i++;
+      }
+      const bq = node('blockquote', 'md-quote');
+      renderMarkdown(bq, quoteLines.join('\n'));
+      container.append(bq);
+      continue;
+    }
+
+    // 6. 清單（無序 - * + 或有序 1.）
+    const listMatch = line.match(/^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/);
+    if (listMatch) {
+      const isOrdered = Boolean(listMatch[3]);
+      const listEl = node(isOrdered ? 'ol' : 'ul', 'md-list');
+      if (isOrdered && Number(listMatch[3]) !== 1) listEl.start = Number(listMatch[3]);
+      while (i < lines.length) {
+        const cur = lines[i];
+        const m = cur.match(/^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/);
+        if (!m || Boolean(m[3]) !== isOrdered) break;
+        const indent = m[1].length;
+        const li = node('li');
+        if (indent >= 2) li.style.marginLeft = Math.min(4, Math.floor(indent / 2)) * 16 + 'px';
+        let content = m[4];
+        const checkMatch = content.match(/^\[( |x|X)\]\s+(.*)$/);
+        if (checkMatch) {
+          const box = node('span', 'md-check', checkMatch[1].toLowerCase() === 'x' ? '☑ ' : '☐ ');
+          li.append(box);
+          content = checkMatch[2];
+        }
+        appendInlineMarkdown(li, content);
+        i++;
+        // 合併同一清單項目的縮排續行
+        while (i < lines.length && lines[i].trim() && /^\s{2,}/.test(lines[i]) &&
+            !/^\s*(?:[-*+]|\d+\.)\s+/.test(lines[i]) && !/^\s*(`{3,}|~{3,})/.test(lines[i])) {
+          li.append(node('br'));
+          appendInlineMarkdown(li, lines[i].trim());
+          i++;
+        }
+        listEl.append(li);
+      }
+      container.append(listEl);
+      continue;
+    }
+
+    // 7. 一般段落（直到空行或下一個區塊語法）
+    const paraLines = [];
+    while (i < lines.length && lines[i].trim()) {
+      const l = lines[i];
+      if (paraLines.length > 0 && (
+        /^\s*(`{3,}|~{3,})/.test(l) ||
+        /^\s*#{1,6}\s+/.test(l) ||
+        /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(l) ||
+        /^\s*>\s?/.test(l) ||
+        /^\s*(?:[-*+]|\d+\.)\s+/.test(l) ||
+        (l.includes('|') && i + 1 < lines.length && parseTableAlignments(lines[i + 1]))
+      )) break;
+      paraLines.push(l);
+      i++;
+    }
+    const p = node('p', 'md-p');
+    paraLines.forEach((pl, idx) => {
+      if (idx > 0) p.append(node('br'));
+      appendInlineMarkdown(p, pl);
+    });
+    container.append(p);
+  }
+}
+
 function render() {
   const r = room(), run = data.run;
   r.order = normalizeOrder(r.order, r.participants);
@@ -423,7 +686,12 @@ function render() {
       actions.append(copyTurnPrompt);
     }
     meta.append(titleWrap, actions);
-    const body = node('div', 'body', message.text);
+    const body = node('div', message.ai === '你' ? 'body' : 'body md-body');
+    if (message.ai === '你') {
+      body.textContent = message.text;
+    } else {
+      renderMarkdown(body, message.text);
+    }
     if ((Array.isArray(message.urls) && message.urls.length) ||
         (Array.isArray(message.images) && message.images.length)) {
       const attWrap = node('div', 'msg-attachments');
@@ -904,7 +1172,7 @@ async function runOfficialApiTurn(r, run, turn) {
 
   status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
   let result;
-  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3'].includes(connectorVersion)) {
+  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4'].includes(connectorVersion)) {
     result = await rpc('apiChat', payload, 125000);
   } else {
     result = await callOfficialApiDirect(payload);

@@ -356,19 +356,206 @@ export async function runPageAction(m) {
     return parts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
+  function shouldSkipNode(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+    const tag = node.tagName;
+    if (tag === 'BUTTON' || tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' ||
+        tag === 'SVG' || tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' ||
+        tag === 'FORM' || tag === 'NAV') return true;
+    const role = node.getAttribute?.('role');
+    if (role === 'button' || role === 'toolbar' || role === 'menu' || role === 'menubar') return true;
+    if (node.getAttribute?.('aria-hidden') === 'true') return true;
+    if (node.classList?.contains('sr-only')) return true;
+    try {
+      const st = getComputedStyle(node);
+      if (st.display === 'none' || st.visibility === 'hidden') return true;
+    } catch {}
+    return false;
+  }
+
+  function domToMarkdown(rootEl) {
+    if (!rootEl) return '';
+
+    function renderChildren(node, ctx) {
+      let out = '';
+      if (node.shadowRoot) out += renderChildren(node.shadowRoot, ctx);
+      for (const child of node.childNodes || []) {
+        out += renderNode(child, ctx);
+      }
+      return out;
+    }
+
+    function renderTable(tableEl) {
+      const rows = [];
+      const trList = [...tableEl.querySelectorAll('tr')].filter(tr => !shouldSkipNode(tr));
+      for (const tr of trList) {
+        const cells = [...tr.children]
+          .filter(c => (c.tagName === 'TH' || c.tagName === 'TD') && !shouldSkipNode(c))
+          .map(cell => {
+            const cellMd = renderChildren(cell, {inTableCell: true})
+              .replace(/\r?\n+/g, ' ')
+              .replace(/\|/g, '\\|')
+              .replace(/\s+/g, ' ')
+              .trim();
+            return cellMd;
+          });
+        if (cells.length) rows.push(cells);
+      }
+      if (!rows.length) return '';
+      const colCount = Math.max(...rows.map(r => r.length));
+      const padRow = r => {
+        const padded = [...r];
+        while (padded.length < colCount) padded.push('');
+        return '| ' + padded.join(' | ') + ' |';
+      };
+      const header = padRow(rows[0]);
+      const sep = '| ' + Array(colCount).fill('---').join(' | ') + ' |';
+      const body = rows.slice(1).map(padRow);
+      return '\n\n' + [header, sep, ...body].join('\n') + '\n\n';
+    }
+
+    function renderPre(preEl) {
+      const codeEl = preEl.querySelector?.('code') || preEl;
+      let lang = '';
+      const cls = typeof codeEl.className === 'string' ? codeEl.className : '';
+      const langMatch = cls.match(/language-([\w+#.-]+)/i);
+      if (langMatch) lang = langMatch[1];
+      // 擷取程式碼純文字並排除按鈕列
+      const chunks = [];
+      function collectCode(n) {
+        if (!n) return;
+        if (n.nodeType === Node.TEXT_NODE) { chunks.push(n.nodeValue || ''); return; }
+        if (n.nodeType === Node.ELEMENT_NODE) {
+          if (shouldSkipNode(n)) return;
+          if (n.tagName === 'BR') { chunks.push('\n'); return; }
+        }
+        if (n.shadowRoot) for (const c of n.shadowRoot.childNodes || []) collectCode(c);
+        for (const c of n.childNodes || []) collectCode(c);
+      }
+      collectCode(codeEl);
+      const code = chunks.join('').replace(/^\n+|\n+$/g, '');
+      if (!code) return '';
+      const fence = code.includes('```') ? '~~~~' : '```';
+      return '\n\n' + fence + lang + '\n' + code + '\n' + fence + '\n\n';
+    }
+
+    function renderList(listEl, ctx) {
+      const ordered = listEl.tagName === 'OL';
+      const depth = ctx.listDepth || 0;
+      const indent = '  '.repeat(depth);
+      let idx = Number(listEl.getAttribute?.('start')) || 1;
+      const lines = [];
+      for (const child of listEl.children || []) {
+        if (child.tagName !== 'LI' || shouldSkipNode(child)) continue;
+        const raw = renderChildren(child, {...ctx, listDepth: depth + 1}).trim();
+        if (!raw) continue;
+        const marker = ordered ? (idx++) + '. ' : '- ';
+        const parts = raw.split('\n');
+        lines.push(indent + marker + parts[0]);
+        for (let i = 1; i < parts.length; i++) {
+          lines.push(parts[i].trim() ? (parts[i].startsWith('  ') ? parts[i] : indent + '  ' + parts[i]) : '');
+        }
+      }
+      if (!lines.length) return '';
+      return (depth === 0 ? '\n\n' : '\n') + lines.join('\n') + (depth === 0 ? '\n\n' : '\n');
+    }
+
+    function renderNode(node, ctx) {
+      if (!node) return '';
+      if (node.nodeType === Node.TEXT_NODE) {
+        const val = node.nodeValue || '';
+        return val.replace(/\r/g, '').replace(/[ \t\n]+/g, ' ');
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return '';
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (shouldSkipNode(node)) return '';
+        const tag = node.tagName;
+        if (tag === 'BR') return ctx.inTableCell ? ' ' : '\n';
+        if (tag === 'HR') return '\n\n---\n\n';
+        if (tag === 'PRE') return renderPre(node);
+        if (tag === 'TABLE') return renderTable(node);
+        if (tag === 'UL' || tag === 'OL') return renderList(node, ctx);
+        if (/^H[1-6]$/.test(tag)) {
+          const level = Number(tag[1]);
+          const inner = renderChildren(node, ctx).trim();
+          return inner ? '\n\n' + '#'.repeat(level) + ' ' + inner + '\n\n' : '';
+        }
+        if (tag === 'BLOCKQUOTE') {
+          const inner = renderChildren(node, ctx).trim();
+          if (!inner) return '';
+          return '\n\n' + inner.split('\n').map(l => '> ' + l).join('\n') + '\n\n';
+        }
+        if (tag === 'STRONG' || tag === 'B') {
+          const inner = renderChildren(node, ctx).trim();
+          return inner ? '**' + inner + '**' : '';
+        }
+        if (tag === 'EM' || tag === 'I') {
+          const inner = renderChildren(node, ctx).trim();
+          return inner ? '*' + inner + '*' : '';
+        }
+        if (tag === 'DEL' || tag === 'S') {
+          const inner = renderChildren(node, ctx).trim();
+          return inner ? '~~' + inner + '~~' : '';
+        }
+        if (tag === 'CODE') {
+          const code = (node.textContent || '').replace(/\r?\n/g, ' ').trim();
+          if (!code) return '';
+          return code.includes('`') ? '`` ' + code + ' ``' : '`' + code + '`';
+        }
+        if (tag === 'A') {
+          const href = node.getAttribute?.('href') || '';
+          const inner = renderChildren(node, ctx).trim();
+          if (/^https?:\/\//i.test(href)) {
+            return '[' + (inner || href) + '](' + href + ')';
+          }
+          return inner;
+        }
+        if (tag === 'IMG') {
+          const src = node.getAttribute?.('src') || '';
+          if (!/^(?:https?:\/\/|data:image\/)/i.test(src)) return '';
+          const rect = node.getBoundingClientRect?.();
+          const w = rect?.width || node.naturalWidth || 0;
+          const h = rect?.height || node.naturalHeight || 0;
+          // 過濾掉微小頭像與圖示（小於 40px）
+          if ((w > 0 && w < 40) && (h > 0 && h < 40)) return '';
+          const alt = (node.getAttribute?.('alt') || '圖片').replace(/[\[\]]/g, '').trim();
+          return '\n\n![' + alt + '](' + src + ')\n\n';
+        }
+        if (tag === 'P') {
+          const inner = renderChildren(node, ctx).trim();
+          return inner ? '\n\n' + inner + '\n\n' : '';
+        }
+        if (tag === 'DIV' || tag === 'SECTION' || tag === 'ARTICLE' || tag === 'FIGURE' || tag === 'FIGCAPTION') {
+          const inner = renderChildren(node, ctx);
+          return inner.trim() ? '\n' + inner.trim() + '\n' : '';
+        }
+      }
+      return renderChildren(node, ctx);
+    }
+
+    const raw = renderNode(rootEl, {listDepth: 0, inTableCell: false});
+    return raw
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n[ \t]+(?![-*0-9> ])/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
   function extractText(el) {
     if (!el) return '';
-    // 若容器內有專屬 markdown 回答區塊（例如 ChatGPT / Claude / Gemini 的正文區），優先只擷取回答正文
+    // 若容器內有專屬 markdown 回答區塊（例如 ChatGPT / Claude / Gemini 的正文區），優先轉為標準 Markdown 保留表格與格式
     const allMarkdowns = queryIn(el, '.markdown, .prose, .standard-markdown, message-content').filter(visible);
     const markdowns = allMarkdowns.filter(node =>
       !allMarkdowns.some(other => other !== node && containsCrossingShadow(other, node))
     );
     if (markdowns.length) {
-      const joined = markdowns.map(n => (n.innerText || n.textContent || '').trim()).filter(Boolean).join('\n\n');
+      const joined = markdowns
+        .map(n => domToMarkdown(n) || (n.innerText || n.textContent || '').trim())
+        .filter(Boolean)
+        .join('\n\n');
       if (joined) return joined;
     }
-    // 備援容器可能內含複製／編輯等按鈕列或 sr-only 標題，使用 cleanText 過濾掉非正文元素
-    return cleanText(el);
+    return domToMarkdown(el) || cleanText(el);
   }
 
   function overlapsComposer(el, comp) {
