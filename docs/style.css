@@ -4,26 +4,31 @@
 
 .diagnostics{margin:8px 24px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:12px;max-height:32vh;overflow:auto}.diagnostics p{color:var(--muted)}.diagnostics summary{cursor:pointer}.diagnostics pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:Consolas,monospace;line-height:1.6}
 
-/* v0.4.0+ 新增：吸頂 AI 頭像與名稱列、訊息複製按鈕、參與者拖曳排序、網站與圖片附件 */
-.message{position:relative;--ai-color:var(--accent)}
+/* v0.5.2：Excel 凍結式左側頭像欄（不遮擋正文、點擊回頂端）、訊息複製按鈕、參與者拖曳排序、網站與圖片附件 */
+.messages{scroll-padding-top:16px}
+.message{position:relative;display:flex;align-items:flex-start;gap:12px;--ai-color:var(--accent)}
 .message.ai-chatgpt{--ai-color:#10a37f}
 .message.ai-claude{--ai-color:#d97757}
 .message.ai-gemini{--ai-color:#6c8cff}
 .message.ai-user{--ai-color:var(--accent)}
-.meta{position:sticky;top:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:0;padding:8px 12px;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--ai-color);border-radius:13px 13px 0 0;box-shadow:0 2px 8px rgba(0,0,0,.12)}
-.user .meta{flex-direction:row-reverse;background:var(--input);border-left:1px solid var(--line);border-right:3px solid var(--ai-color)}
-.meta-speaker{display:flex;align-items:center;gap:8px;min-width:0}
-.user .meta-speaker{flex-direction:row-reverse}
-.meta .avatar{width:28px;height:28px;border-radius:8px;font-size:11px;font-weight:700;letter-spacing:.3px;background:var(--ai-color);color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.22)}
+.speaker-pin{position:sticky;top:14px;flex:none;width:66px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 4px;border-radius:11px;background:var(--panel);border:1px solid var(--line);color:inherit;cursor:pointer;text-align:center;transition:border-color .15s,transform .15s,background .15s}
+.speaker-pin:hover{border-color:var(--ai-color);background:var(--input);transform:translateY(-1px)}
+.speaker-pin:active{transform:translateY(0)}
+.speaker-pin .avatar{width:36px;height:36px;border-radius:10px;font-size:12px;font-weight:700;letter-spacing:.3px;background:var(--ai-color);color:#fff;box-shadow:0 2px 6px rgba(0,0,0,.22)}
+.speaker-pin-name{font-size:11px;font-weight:700;line-height:1.2;word-break:break-word;color:inherit}
+.speaker-pin-round{font-size:10px;color:var(--muted);line-height:1.1}
+.meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;padding:2px 2px 0;background:transparent;border:0;box-shadow:none}
+.user .meta{flex-direction:row-reverse}
 .meta-title{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0}
 .user .meta-title{justify-content:flex-end}
-.speaker-name{font-size:13px;font-weight:700;color:inherit}
+.speaker-name{font-size:13px;font-weight:700;color:var(--ai-color)}
 .speaker-sub{font-size:11px;color:var(--muted)}
-.bubble .body{border-top:0;border-left:3px solid var(--ai-color);border-radius:0 0 13px 13px}
-.user .bubble .body{border-left:1px solid var(--line);border-right:3px solid var(--ai-color);border-radius:0 0 13px 13px}
+.bubble .body{border:1px solid var(--line);border-left:3px solid var(--ai-color);border-radius:0 13px 13px 13px}
+.user .bubble .body{border:1px solid var(--line);border-right:3px solid var(--ai-color);border-radius:13px 0 13px 13px}
 .meta-actions{display:flex;gap:6px;align-items:center}
 .mini-btn{font-size:11px;padding:3px 8px;border-radius:6px;background:var(--input);border:1px solid var(--line);color:var(--muted)}
 .mini-btn:hover{color:inherit;border-color:var(--accent)}
+@media(max-width:580px){.message{gap:8px}.speaker-pin{width:50px;top:8px;padding:5px 2px}.speaker-pin .avatar{width:30px;height:30px;font-size:11px}.speaker-pin-name{font-size:10px}}
 
 .person{display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:9px;border:1px solid var(--line);background:color-mix(in srgb,var(--input) 45%,transparent);margin-bottom:6px;transition:border-color .15s,background .15s}
 .person-top{display:flex;align-items:center;justify-content:space-between;gap:6px}

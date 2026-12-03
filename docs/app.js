@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.5.1', steps: localDiagnostics, connector: result.entries
+      website: '0.5.2', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -250,7 +250,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.5.1，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.5.2，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -264,11 +264,11 @@ async function check() {
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1'].includes(connectorVersion);
-    if (connection && connectorVersion !== '0.5.1') {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.1）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2'].includes(connectorVersion);
+    if (connection && !['0.5.1', '0.5.2'].includes(connectorVersion)) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.2）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.1';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.2';
     }
   } catch {
     connection = false;
@@ -363,19 +363,28 @@ function render() {
   for (const message of r.messages) {
     const sp = speakerStyles[message.ai] || {badge: (message.ai || '?').slice(0, 2), cls: 'ai-other'};
     const article = node('article', 'message ' + sp.cls + (message.ai === '你' ? ' user' : ''));
-    const bubble = node('div', 'bubble');
-    const meta = node('div', 'meta');
-    const speaker = node('div', 'meta-speaker');
+
+    // 左側凍結的頭像＋名字欄（像 Excel 凍結窗格，不蓋住正文；點擊可平滑捲回本則對話頂端）
+    const pin = node('button', 'speaker-pin');
+    pin.type = 'button';
+    pin.title = '點擊跳回「' + message.ai + '」這則對話的頂端';
     const avatar = node('span', 'avatar', sp.badge);
     avatar.setAttribute?.('aria-hidden', 'true');
+    const pinName = node('span', 'speaker-pin-name', message.ai);
+    pin.append(avatar, pinName);
+    if (message.round) pin.append(node('span', 'speaker-pin-round', '第 ' + message.round + ' 輪'));
+    pin.onclick = () => {
+      article.scrollIntoView?.({behavior: 'smooth', block: 'start'});
+    };
+
+    const bubble = node('div', 'bubble');
+    const meta = node('div', 'meta');
     const titleWrap = node('div', 'meta-title');
-    const nameEl = node('strong', 'speaker-name', message.ai);
+    titleWrap.append(node('strong', 'speaker-name', message.ai));
     const subParts = [];
     if (message.round) subParts.push('第 ' + message.round + ' 輪');
     if (message.source) subParts.push(message.source);
-    titleWrap.append(nameEl);
     if (subParts.length) titleWrap.append(node('span', 'speaker-sub', subParts.join(' · ')));
-    speaker.append(avatar, titleWrap);
     const actions = node('div', 'meta-actions');
     const copyBody = node('button', 'mini-btn', '複製內容');
     copyBody.type = 'button';
@@ -387,7 +396,7 @@ function render() {
       copyTurnPrompt.onclick = () => copyText(message.prompt, '已複製送給 ' + message.ai + ' 的提示詞');
       actions.append(copyTurnPrompt);
     }
-    meta.append(speaker, actions);
+    meta.append(titleWrap, actions);
     const body = node('div', 'body', message.text);
     if ((Array.isArray(message.urls) && message.urls.length) ||
         (Array.isArray(message.images) && message.images.length)) {
@@ -409,7 +418,7 @@ function render() {
       body.append(attWrap);
     }
     bubble.append(meta, body);
-    article.append(bubble);
+    article.append(pin, bubble);
     $('messages').append(article);
   }
   $('messages').scrollTop = $('messages').scrollHeight;
@@ -804,7 +813,7 @@ async function runOfficialApiTurn(r, run, turn) {
 
   status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
   let result;
-  if (connection && ['0.5.0', '0.5.1'].includes(connectorVersion)) {
+  if (connection && ['0.5.0', '0.5.1', '0.5.2'].includes(connectorVersion)) {
     result = await rpc('apiChat', payload, 125000);
   } else {
     result = await callOfficialApiDirect(payload);
