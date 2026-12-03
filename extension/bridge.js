@@ -1,6 +1,6 @@
 (() => {
   if (window.top !== window) return;
-  const actions = new Set(['hello','diagnostics','open','focus','probe','send','poll','fetchUrl','apiChat']);
+  const actions = new Set(['hello','diagnostics','open','focus','focusSelf','probe','send','poll','fetchUrl','apiChat']);
   window.addEventListener('message', async event => {
     const m = event.data;
     if (event.source !== window || event.origin !== location.origin ||

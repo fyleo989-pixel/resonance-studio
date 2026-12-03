@@ -4,9 +4,23 @@
 
 .diagnostics{margin:8px 24px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:12px;max-height:32vh;overflow:auto}.diagnostics p{color:var(--muted)}.diagnostics summary{cursor:pointer}.diagnostics pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:Consolas,monospace;line-height:1.6}
 
-/* v0.4.0 新增：訊息複製按鈕、參與者拖曳排序、網站與圖片附件 */
-.meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.user .meta{flex-direction:row-reverse}
+/* v0.4.0+ 新增：吸頂 AI 頭像與名稱列、訊息複製按鈕、參與者拖曳排序、網站與圖片附件 */
+.message{position:relative;--ai-color:var(--accent)}
+.message.ai-chatgpt{--ai-color:#10a37f}
+.message.ai-claude{--ai-color:#d97757}
+.message.ai-gemini{--ai-color:#6c8cff}
+.message.ai-user{--ai-color:var(--accent)}
+.meta{position:sticky;top:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:0;padding:8px 12px;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--ai-color);border-radius:13px 13px 0 0;box-shadow:0 2px 8px rgba(0,0,0,.12)}
+.user .meta{flex-direction:row-reverse;background:var(--input);border-left:1px solid var(--line);border-right:3px solid var(--ai-color)}
+.meta-speaker{display:flex;align-items:center;gap:8px;min-width:0}
+.user .meta-speaker{flex-direction:row-reverse}
+.meta .avatar{width:28px;height:28px;border-radius:8px;font-size:11px;font-weight:700;letter-spacing:.3px;background:var(--ai-color);color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.22)}
+.meta-title{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0}
+.user .meta-title{justify-content:flex-end}
+.speaker-name{font-size:13px;font-weight:700;color:inherit}
+.speaker-sub{font-size:11px;color:var(--muted)}
+.bubble .body{border-top:0;border-left:3px solid var(--ai-color);border-radius:0 0 13px 13px}
+.user .bubble .body{border-left:1px solid var(--line);border-right:3px solid var(--ai-color);border-radius:0 0 13px 13px}
 .meta-actions{display:flex;gap:6px;align-items:center}
 .mini-btn{font-size:11px;padding:3px 8px;border-radius:6px;background:var(--input);border:1px solid var(--line);color:var(--muted)}
 .mini-btn:hover{color:inherit;border-color:var(--accent)}

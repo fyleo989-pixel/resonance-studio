@@ -12,6 +12,12 @@ const defaultModels = {
   Claude: 'claude-sonnet-4-5',
   Gemini: 'gemini-2.5-pro'
 };
+const speakerStyles = {
+  ChatGPT: {badge: 'GPT', cls: 'ai-chatgpt'},
+  Claude: {badge: 'CL', cls: 'ai-claude'},
+  Gemini: {badge: '✦', cls: 'ai-gemini'},
+  '你': {badge: '你', cls: 'ai-user'}
+};
 const key = 'resonance-pages-v1';
 const apiStorageKey = 'resonance-api-config-v1';
 const pending = new Map();
@@ -35,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.5.0', steps: localDiagnostics, connector: result.entries
+      website: '0.5.1', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -244,7 +250,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.5.0，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.5.1，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -258,11 +264,11 @@ async function check() {
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0'].includes(connectorVersion);
-    if (connection && connectorVersion !== '0.5.0') {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.0）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1'].includes(connectorVersion);
+    if (connection && connectorVersion !== '0.5.1') {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.1）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.0';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.1';
     }
   } catch {
     connection = false;
@@ -355,12 +361,21 @@ function render() {
     $('messages').append(empty);
   }
   for (const message of r.messages) {
-    const article = node('article', 'message' + (message.ai === '你' ? ' user' : ''));
+    const sp = speakerStyles[message.ai] || {badge: (message.ai || '?').slice(0, 2), cls: 'ai-other'};
+    const article = node('article', 'message ' + sp.cls + (message.ai === '你' ? ' user' : ''));
     const bubble = node('div', 'bubble');
     const meta = node('div', 'meta');
-    const metaLabel = node('span', '', message.ai +
-      (message.round ? ' · 第 ' + message.round + ' 輪' : '') +
-      (message.source ? ' · ' + message.source : ''));
+    const speaker = node('div', 'meta-speaker');
+    const avatar = node('span', 'avatar', sp.badge);
+    avatar.setAttribute?.('aria-hidden', 'true');
+    const titleWrap = node('div', 'meta-title');
+    const nameEl = node('strong', 'speaker-name', message.ai);
+    const subParts = [];
+    if (message.round) subParts.push('第 ' + message.round + ' 輪');
+    if (message.source) subParts.push(message.source);
+    titleWrap.append(nameEl);
+    if (subParts.length) titleWrap.append(node('span', 'speaker-sub', subParts.join(' · ')));
+    speaker.append(avatar, titleWrap);
     const actions = node('div', 'meta-actions');
     const copyBody = node('button', 'mini-btn', '複製內容');
     copyBody.type = 'button';
@@ -372,7 +387,7 @@ function render() {
       copyTurnPrompt.onclick = () => copyText(message.prompt, '已複製送給 ' + message.ai + ' 的提示詞');
       actions.append(copyTurnPrompt);
     }
-    meta.append(metaLabel, actions);
+    meta.append(speaker, actions);
     const body = node('div', 'body', message.text);
     if ((Array.isArray(message.urls) && message.urls.length) ||
         (Array.isArray(message.images) && message.images.length)) {
@@ -789,7 +804,7 @@ async function runOfficialApiTurn(r, run, turn) {
 
   status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
   let result;
-  if (connection && connectorVersion === '0.5.0') {
+  if (connection && ['0.5.0', '0.5.1'].includes(connectorVersion)) {
     result = await rpc('apiChat', payload, 125000);
   } else {
     result = await callOfficialApiDirect(payload);
@@ -888,6 +903,7 @@ async function processRun() {
         run.paused = true;
         showManual('【安全手動 · 零腳本注入】請按「複製提示詞」，親手貼到 ' + turn.ai + ' 官方分頁送出，再將完整回答貼回下方按「收錄回答並繼續」。');
         status('等待你手動完成 ' + turn.ai + ' 回合（零腳本注入）');
+        if (connection) rpc('focusSelf', {}, 2500).catch(() => {});
         break;
       }
 
@@ -984,6 +1000,7 @@ async function processRun() {
       data.run = null;
       save();
       status('討論完成');
+      if (connection) rpc('focusSelf', {}, 2500).catch(() => {});
     }
   } catch (error) {
     if (active()) {
@@ -992,6 +1009,7 @@ async function processRun() {
       showManual(error.message + '。下方連線診斷已記錄失敗步驟。');
       $('diagnostics').open = true;
       refreshDiagnostics();
+      if (connection) rpc('focusSelf', {}, 2500).catch(() => {});
     }
   } finally {
     if (execution === token) {

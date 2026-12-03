@@ -341,6 +341,11 @@ async function handle(m, sender) {
   if (m.action === 'diagnostics') return {entries:await get('diagnostics:'+sender.tab.id) || []};
   if (m.action === 'fetchUrl') return fetchWebpage(m.url);
   if (m.action === 'apiChat') return callOfficialApi(m);
+  if (m.action === 'focusSelf') {
+    await chrome.tabs.update(sender.tab.id, {active: true});
+    if (sender.tab.windowId) await chrome.windows.update(sender.tab.windowId, {focused: true});
+    return {ok: true};
+  }
   if (!Object.hasOwn(urls,m.ai) || !/^[\w-]{1,80}$/.test(m.workspace || '')) throw Error('回合參數不符');
   const scope = 'tab:'+sender.tab.id+':'+m.workspace+':'+m.ai;
   return serial(scope,async () => {
@@ -367,6 +372,13 @@ async function handle(m, sender) {
     }
     const {tab, reused} = await aiTab(scope,m.ai,m.action === 'open',{resumeUrl:m.resumeUrl,resetTab:m.resetTab});
     if (m.action === 'open') {
+      // 沿用舊分頁時也要主動切回前景，避免 Edge 背景分頁休眠／節流造成 probe 或 send 卡住
+      if (reused) {
+        try {
+          await chrome.tabs.update(tab.id,{active:true});
+          if (tab.windowId) await chrome.windows.update(tab.windowId,{focused:true});
+        } catch {}
+      }
       const address = tab.url || tab.pendingUrl || '';
       return {tabId:tab.id, reused, url:address};
     }
