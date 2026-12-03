@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.5.2', steps: localDiagnostics, connector: result.entries
+      website: '0.5.3', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -74,6 +74,7 @@ function saveApiConfig() {
 
 let connection = false;
 let connectorVersion = '';
+let availableTabs = {ChatGPT: [], Claude: [], Gemini: []};
 let working = false;
 let execution = 0;
 let draftUrls = [];
@@ -117,7 +118,10 @@ function normalizeAiState(raw) {
       out[ai] = {
         lastSyncedCount: Number.isInteger(s.lastSyncedCount) && s.lastSyncedCount >= 0 ? s.lastSyncedCount : 0,
         conversationUrl: typeof s.conversationUrl === 'string' ? s.conversationUrl : '',
-        lastBackground: typeof s.lastBackground === 'string' ? s.lastBackground : ''
+        lastBackground: typeof s.lastBackground === 'string' ? s.lastBackground : '',
+        pinnedTabId: Number.isInteger(s.pinnedTabId) && s.pinnedTabId > 0 ? s.pinnedTabId : null,
+        pinnedTabTitle: typeof s.pinnedTabTitle === 'string' ? s.pinnedTabTitle : '',
+        lastTabId: Number.isInteger(s.lastTabId) && s.lastTabId > 0 ? s.lastTabId : null
       };
     }
   }
@@ -250,7 +254,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.5.2，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.5.3，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -259,17 +263,39 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     }, location.origin);
   });
 }
+async function refreshTabs(silent = true) {
+  if (!connection) return;
+  try {
+    const res = await rpc('listTabs', {}, 4000);
+    if (res?.tabs) {
+      availableTabs = {
+        ChatGPT: Array.isArray(res.tabs.ChatGPT) ? res.tabs.ChatGPT : [],
+        Claude: Array.isArray(res.tabs.Claude) ? res.tabs.Claude : [],
+        Gemini: Array.isArray(res.tabs.Gemini) ? res.tabs.Gemini : []
+      };
+      render();
+      if (!silent) {
+        const count = availableTabs.ChatGPT.length + availableTabs.Claude.length + availableTabs.Gemini.length;
+        status('已更新分頁清單（偵測到 ' + count + ' 個 AI 分頁）');
+      }
+    }
+  } catch (error) {
+    if (!silent) status('無法讀取分頁清單（請確認外掛已重新載入至 v0.5.3）');
+  }
+}
+
 async function check() {
   $('connection').textContent = '正在檢查連接器…';
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2'].includes(connectorVersion);
-    if (connection && !['0.5.1', '0.5.2'].includes(connectorVersion)) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.2）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3'].includes(connectorVersion);
+    if (connection && connectorVersion !== '0.5.3') {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.3 支援固定分頁）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.2';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.3';
     }
+    if (connection) refreshTabs(true);
   } catch {
     connection = false;
     connectorVersion = '';
@@ -471,10 +497,16 @@ function render() {
       }
       try {
         const ws = run?.workspace || (r.reuseChats ? r.sessionId : 'login');
-        const resumeUrl = r.reuseChats ? r.aiState?.[ai]?.conversationUrl : undefined;
-        const result = await rpc('open', {ai, workspace: ws, resumeUrl});
-        status(ai + ' 已開啟，請確認登入');
+        const st = r.aiState?.[ai];
+        const resumeUrl = r.reuseChats ? st?.conversationUrl : undefined;
+        const pinnedTabId = st?.pinnedTabId || (r.reuseChats ? st?.lastTabId : undefined) || undefined;
+        const result = await rpc('open', {ai, workspace: ws, resumeUrl, pinnedTabId});
+        r.aiState = normalizeAiState(r.aiState);
+        r.aiState[ai] = {...(r.aiState[ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: '', pinnedTabId: null, pinnedTabTitle: '', lastTabId: null}), lastTabId: result.tabId};
+        save();
+        status(ai + (result.reused ? ' 已切回原分頁' : ' 已開啟，請確認登入'));
         if (run) { run.tabs[ai] = result.tabId; save(); }
+        refreshTabs(true);
       } catch (e) { status(e.message); }
     };
     open.disabled = working;
@@ -532,6 +564,65 @@ function render() {
     }
 
     row.append(top, modeSelect);
+
+    // 自動網頁模式下提供「固定特定分頁」選擇器
+    if (getAiMode(r, ai) === 'auto') {
+      const tabRow = node('div', 'person-tab-row');
+      const tabSelect = node('select', 'person-tab');
+      tabSelect.title = '指定 ' + ai + ' 要固定使用的瀏覽器分頁';
+      const autoOpt = node('option', '', '分頁：自動固定同對話分頁');
+      autoOpt.value = '';
+      tabSelect.append(autoOpt);
+      const listForAi = availableTabs[ai] || [];
+      const st = r.aiState?.[ai];
+      const currentPinned = st?.pinnedTabId || null;
+      let pinnedFound = false;
+      for (const t of listForAi) {
+        const opt = node('option', '', '📌 ' + t.title + ' (' + (t.path.length > 18 ? t.path.slice(0, 18) + '…' : t.path) + ')');
+        opt.value = String(t.id);
+        if (currentPinned && t.id === currentPinned) pinnedFound = true;
+        tabSelect.append(opt);
+      }
+      if (currentPinned && !pinnedFound) {
+        const missingOpt = node('option', '', '📌 ' + (st?.pinnedTabTitle || '原固定分頁') + '（已關閉）');
+        missingOpt.value = String(currentPinned);
+        tabSelect.append(missingOpt);
+      }
+      tabSelect.value = currentPinned ? String(currentPinned) : '';
+      tabSelect.disabled = !!run;
+      tabSelect.onchange = () => {
+        r.aiState = normalizeAiState(r.aiState);
+        const prev = r.aiState[ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: '', pinnedTabId: null, pinnedTabTitle: '', lastTabId: null};
+        if (!tabSelect.value) {
+          r.aiState[ai] = {...prev, pinnedTabId: null, pinnedTabTitle: ''};
+          status(ai + ' 已恢復為自動管理分頁');
+        } else {
+          const id = Number(tabSelect.value);
+          const picked = (availableTabs[ai] || []).find(t => t.id === id);
+          const convUrl = picked && picked.path && picked.path !== '/' && picked.path !== '/new' && picked.path !== '/app'
+            ? picked.url
+            : prev.conversationUrl;
+          r.aiState[ai] = {
+            ...prev,
+            pinnedTabId: id,
+            pinnedTabTitle: picked?.title || prev.pinnedTabTitle || ai,
+            lastTabId: id,
+            conversationUrl: convUrl
+          };
+          status(ai + ' 已固定使用分頁：' + (picked?.title || ('#' + id)));
+        }
+        save();
+        render();
+      };
+      const refreshBtn = node('button', 'secondary tab-refresh-btn', '↻');
+      refreshBtn.type = 'button';
+      refreshBtn.title = '重新整理目前瀏覽器開啟的 AI 分頁清單';
+      refreshBtn.disabled = !!run || !connection;
+      refreshBtn.onclick = () => refreshTabs(false);
+      tabRow.append(tabSelect, refreshBtn);
+      row.append(tabRow);
+    }
+
     $('participants').append(row);
   });
 
@@ -813,7 +904,7 @@ async function runOfficialApiTurn(r, run, turn) {
 
   status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
   let result;
-  if (connection && ['0.5.0', '0.5.1', '0.5.2'].includes(connectorVersion)) {
+  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3'].includes(connectorVersion)) {
     result = await rpc('apiChat', payload, 125000);
   } else {
     result = await callOfficialApiDirect(payload);
@@ -865,7 +956,10 @@ function collect(text, source, conversationUrl = '') {
   r.aiState[turn.ai] = {
     lastSyncedCount: r.messages.length,
     conversationUrl: conversationUrl || prev.conversationUrl || '',
-    lastBackground: backgroundText(r)
+    lastBackground: backgroundText(r),
+    pinnedTabId: prev.pinnedTabId || null,
+    pinnedTabTitle: prev.pinnedTabTitle || '',
+    lastTabId: run.tabs?.[turn.ai] || prev.lastTabId || null
   };
   run.index++;
   run.current = null;
@@ -930,15 +1024,23 @@ async function processRun() {
         const prevState = r.aiState?.[turn.ai];
         const wantReuse = Boolean(r.reuseChats);
         const resumeUrl = wantReuse ? prevState?.conversationUrl : undefined;
-        status('連接 ' + turn.ai + (resumeUrl ? '（沿用原對話框）…' : '，等待可輸入的聊天頁…'));
+        const pinnedTabId = prevState?.pinnedTabId || (wantReuse ? prevState?.lastTabId : undefined) || undefined;
+        status('連接 ' + turn.ai + (pinnedTabId ? '（固定分頁）…' : resumeUrl ? '（沿用原對話框）…' : '，等待可輸入的聊天頁…'));
         const opened = await rpc('open', {
           ai: turn.ai,
           workspace: run.workspace,
           resumeUrl,
-          resetTab: !wantReuse && !run.tabs[turn.ai]
+          pinnedTabId,
+          resetTab: !wantReuse && !prevState?.pinnedTabId && !run.tabs[turn.ai]
         });
         if (!active()) break;
         run.tabs[turn.ai] = opened.tabId;
+        r.aiState = normalizeAiState(r.aiState);
+        r.aiState[turn.ai] = {
+          ...(r.aiState[turn.ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: '', pinnedTabId: null, pinnedTabTitle: '', lastTabId: null}),
+          lastTabId: opened.tabId
+        };
+        save();
         let ready = false;
         let probedPath = '';
         for (let i = 0; i < 90 && active(); i++) {
@@ -1009,7 +1111,10 @@ async function processRun() {
       data.run = null;
       save();
       status('討論完成');
-      if (connection) rpc('focusSelf', {}, 2500).catch(() => {});
+      if (connection) {
+        rpc('focusSelf', {}, 2500).catch(() => {});
+        refreshTabs(true);
+      }
     }
   } catch (error) {
     if (active()) {

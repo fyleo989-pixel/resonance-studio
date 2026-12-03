@@ -124,8 +124,59 @@ function safeResumeUrl(ai, resumeUrl) {
   } catch {}
   return null;
 }
+async function listAiTabs(senderWindowId) {
+  const all = await chrome.tabs.query({});
+  const grouped = {ChatGPT: [], Claude: [], Gemini: []};
+  for (const tab of all) {
+    const addr = tab.url || tab.pendingUrl || '';
+    if (!addr) continue;
+    let parsed;
+    try { parsed = new URL(addr); } catch { continue; }
+    for (const [ai, base] of Object.entries(urls)) {
+      if (parsed.origin === new URL(base).origin) {
+        grouped[ai].push({
+          id: tab.id,
+          windowId: tab.windowId,
+          sameWindow: tab.windowId === senderWindowId,
+          active: Boolean(tab.active),
+          title: (tab.title || ai).slice(0, 80),
+          url: parsed.href,
+          path: parsed.pathname || '/'
+        });
+        break;
+      }
+    }
+  }
+  for (const ai of Object.keys(grouped)) {
+    grouped[ai].sort((a, b) => Number(b.sameWindow) - Number(a.sameWindow) || a.id - b.id);
+  }
+  return {tabs: grouped};
+}
+function sameConversationUrl(tabUrl, targetUrl) {
+  if (!tabUrl || !targetUrl) return false;
+  try {
+    const a = new URL(tabUrl);
+    const b = new URL(targetUrl);
+    return a.origin === b.origin && a.pathname.replace(/\/$/, '') === b.pathname.replace(/\/$/, '');
+  } catch { return false; }
+}
 async function aiTab(key, ai, open, options = {}) {
-  const {resumeUrl, resetTab} = options;
+  const {resumeUrl, resetTab, pinnedTabId, senderWindowId} = options;
+  const expectedOrigin = new URL(urls[ai]).origin;
+
+  // 1. 優先使用使用者在設定裡指定的固定分頁
+  if (!resetTab && Number.isInteger(pinnedTabId) && pinnedTabId > 0) {
+    try {
+      const pinned = await chrome.tabs.get(pinnedTabId);
+      const addr = pinned.url || pinned.pendingUrl;
+      if (!addr || new URL(addr).origin === expectedOrigin) {
+        await put(key, pinned.id);
+        return {tab: pinned, reused: true};
+      }
+    } catch {}
+  }
+
+  // 2. 次優先：沿用 session 中已綁定的原分頁
   const saved = resetTab ? null : await get(key);
   if (saved) {
     let tab;
@@ -135,12 +186,11 @@ async function aiTab(key, ai, open, options = {}) {
       if (!open) {
         throw Error('原 AI 分頁已關閉（'+error.message+'），請結束本次後開始新討論');
       }
-      // 開啟階段若原分頁已關閉，自動重新開啟（優先沿用上次的官方對話網址）
       tab = null;
     }
     if (tab) {
       const address = tab.url || tab.pendingUrl;
-      if (address && new URL(address).origin !== new URL(urls[ai]).origin) {
+      if (address && new URL(address).origin !== expectedOrigin) {
         if (!open) {
           throw Error('AI 分頁目前位於 '+new URL(address).origin+'，請回到 '+urls[ai]);
         }
@@ -151,7 +201,32 @@ async function aiTab(key, ai, open, options = {}) {
     }
   }
   if (!open) throw Error('找不到原 AI 分頁，請手動接管');
-  const targetUrl = (!resetTab && safeResumeUrl(ai, resumeUrl)) || urls[ai];
+
+  // 3. 若 session 遺失（例如重整共鳴頁），先在目前瀏覽器分頁尋找是否已經開著同一個對話分頁，避免重複開新分頁
+  const validResume = !resetTab ? safeResumeUrl(ai, resumeUrl) : null;
+  if (!resetTab) {
+    try {
+      const all = await chrome.tabs.query({});
+      const sameOriginTabs = all.filter(t => {
+        const addr = t.url || t.pendingUrl;
+        if (!addr) return false;
+        try { return new URL(addr).origin === expectedOrigin; } catch { return false; }
+      });
+      // 先找網址完全吻合原對話的分頁（同視窗優先）
+      let matched = null;
+      if (validResume) {
+        const exact = sameOriginTabs.filter(t => sameConversationUrl(t.url || t.pendingUrl, validResume));
+        matched = exact.find(t => t.windowId === senderWindowId) || exact[0];
+      }
+      if (matched) {
+        await put(key, matched.id);
+        return {tab: matched, reused: true};
+      }
+    } catch {}
+  }
+
+  // 4. 確實沒有對應分頁時，才開啟一個新分頁
+  const targetUrl = validResume || urls[ai];
   const tab = await chrome.tabs.create({url:targetUrl,active:true,openerTabId:Number(key.split(':')[1])});
   await put(key,tab.id);
   return {tab, reused: targetUrl !== urls[ai]};
@@ -341,6 +416,7 @@ async function handle(m, sender) {
   if (m.action === 'diagnostics') return {entries:await get('diagnostics:'+sender.tab.id) || []};
   if (m.action === 'fetchUrl') return fetchWebpage(m.url);
   if (m.action === 'apiChat') return callOfficialApi(m);
+  if (m.action === 'listTabs') return listAiTabs(sender.tab.windowId);
   if (m.action === 'focusSelf') {
     await chrome.tabs.update(sender.tab.id, {active: true});
     if (sender.tab.windowId) await chrome.windows.update(sender.tab.windowId, {focused: true});
@@ -370,7 +446,9 @@ async function handle(m, sender) {
         });
       }
     }
-    const {tab, reused} = await aiTab(scope,m.ai,m.action === 'open',{resumeUrl:m.resumeUrl,resetTab:m.resetTab});
+    const {tab, reused} = await aiTab(scope,m.ai,m.action === 'open',{
+      resumeUrl:m.resumeUrl,resetTab:m.resetTab,pinnedTabId:m.pinnedTabId,senderWindowId:sender.tab.windowId
+    });
     if (m.action === 'open') {
       // 沿用舊分頁時也要主動切回前景，避免 Edge 背景分頁休眠／節流造成 probe 或 send 卡住
       if (reused) {
@@ -380,7 +458,7 @@ async function handle(m, sender) {
         } catch {}
       }
       const address = tab.url || tab.pendingUrl || '';
-      return {tabId:tab.id, reused, url:address};
+      return {tabId:tab.id, reused, url:address, title:tab.title || ''};
     }
     if (m.action === 'focus') {
       await chrome.tabs.update(tab.id,{active:true});

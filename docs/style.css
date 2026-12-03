@@ -40,6 +40,9 @@
 .person-actions{display:flex;align-items:center;gap:4px;flex:none}
 .person-actions .move-btn{padding:4px 6px;font-size:11px;line-height:1}
 .person-mode{padding:5px 8px;font-size:12px;border-radius:7px}
+.person-tab-row{display:flex;align-items:center;gap:4px}
+.person-tab{flex:1;min-width:0;padding:5px 8px;font-size:11px;border-radius:7px}
+.tab-refresh-btn{flex:none;padding:5px 8px;font-size:12px;line-height:1;border-radius:7px}
 
 .api-settings{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:color-mix(in srgb,var(--input) 35%,transparent)}
 .api-settings summary{cursor:pointer;font-size:13px;font-weight:600}
