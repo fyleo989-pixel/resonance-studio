@@ -748,8 +748,34 @@ export async function runPageAction(m) {
     return {path: route};
   }
 
+  function insertAsParagraphs(input, text) {
+    try {
+      const lines = text.replace(/\r\n?/g, '\n').split('\n');
+      const frag = document.createDocumentFragment();
+      for (const line of lines) {
+        const p = document.createElement('p');
+        if (line) p.textContent = line;
+        else p.appendChild(document.createElement('br'));
+        frag.appendChild(p);
+      }
+      input.replaceChildren(frag);
+      input.dispatchEvent(new InputEvent('input', {
+        bubbles: true, composed: true, inputType: 'insertFromPaste', data: null
+      }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function insertPrompt(input, text) {
     input.focus();
+    const expectedLen = normal(text).length;
+    const isComplete = () => {
+      const len = normal(inputText(input)).length;
+      return len > 0 && len >= Math.floor(expectedLen * 0.88);
+    };
+
     if (input.tagName === 'TEXTAREA') {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, text);
       input.dispatchEvent(new InputEvent('input', {
@@ -770,13 +796,19 @@ export async function runPageAction(m) {
       }
     } catch {}
 
+    // 方式 1：標準 execCommand（並驗證是否完整填入，防止 ProseMirror 遇到長多行 Markdown 時截斷）
     let inserted = false;
     try {
       inserted = document.execCommand('insertText', false, text);
     } catch {}
-    if (inserted && normal(inputText(input))) return true;
+    if (inserted && isComplete()) return true;
 
-    // 備援 1：透過模擬貼上事件寫入（ProseMirror / Quill 皆支援原生 paste）
+    // 方式 2：ProseMirror / Quill 原生 <p> 段落寫入（解決 Claude 長多行 Markdown 填入截斷問題）
+    clearInput(input);
+    if (insertAsParagraphs(input, text) && isComplete()) return true;
+
+    // 方式 3：透過模擬貼上事件寫入
+    clearInput(input);
     try {
       const dt = new DataTransfer();
       dt.setData('text/plain', text);
@@ -787,7 +819,7 @@ export async function runPageAction(m) {
     } catch {}
     if (normal(inputText(input))) return true;
 
-    // 備援 2：直接寫入文字節點並派發 input 事件
+    // 方式 4：最後備援直接寫入文字節點並派發 input 事件
     try {
       input.textContent = text;
       input.dispatchEvent(new InputEvent('input', {
