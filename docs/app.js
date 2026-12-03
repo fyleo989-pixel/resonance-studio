@@ -4,6 +4,11 @@ const $ = id => document.getElementById(id);
 const providers = ['ChatGPT', 'Claude', 'Gemini'];
 const key = 'resonance-pages-v1';
 const pending = new Map();
+const MAX_CONTEXT_CHARS = 12000;
+const MAX_SINGLE_MSG_CHARS = 2400;
+const MAX_TOTAL_URL_CHARS = 6000;
+const MAX_SINGLE_URL_CHARS = 3000;
+
 let localDiagnostics = [];
 try {
   const previous = JSON.parse(localStorage.getItem('resonance-diagnostics-v1'));
@@ -19,7 +24,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.4.0', steps: localDiagnostics, connector: result.entries
+      website: '0.4.1', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -52,11 +57,30 @@ function normalizeOrder(order, participants) {
   return merged;
 }
 
+function normalizeAiState(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const ai of providers) {
+    const s = raw[ai];
+    if (s && typeof s === 'object') {
+      out[ai] = {
+        lastSyncedCount: Number.isInteger(s.lastSyncedCount) && s.lastSyncedCount >= 0 ? s.lastSyncedCount : 0,
+        conversationUrl: typeof s.conversationUrl === 'string' ? s.conversationUrl : '',
+        lastBackground: typeof s.lastBackground === 'string' ? s.lastBackground : ''
+      };
+    }
+  }
+  return out;
+}
+
 function fresh() {
   return {
     id: uuid(), name: '新討論室', messages: [],
     order: [...providers], participants: [...providers],
-    flow: 'return', rounds: 1, mode: 'auto', memory: '', decision: '', locked: false
+    flow: 'return', rounds: 1, mode: 'auto',
+    replyLength: 'standard', reuseChats: true,
+    sessionId: uuid(), aiState: {},
+    memory: '', decision: '', locked: false
   };
 }
 function validate(input) {
@@ -75,6 +99,10 @@ function validate(input) {
       flow: ['relay', 'return', 'independent'].includes(r.flow) ? r.flow : 'relay',
       rounds: [1, 2, 3, 4, 5].includes(Number(r.rounds)) ? Number(r.rounds) : 1,
       mode: r.mode === 'manual' ? 'manual' : 'auto',
+      replyLength: ['concise', 'standard', 'detailed'].includes(r.replyLength) ? r.replyLength : 'standard',
+      reuseChats: r.reuseChats !== false,
+      sessionId: typeof r.sessionId === 'string' && /^[\w-]{1,80}$/.test(r.sessionId) ? r.sessionId : uuid(),
+      aiState: normalizeAiState(r.aiState),
       memory: typeof r.memory === 'string' ? r.memory : '',
       decision: typeof r.decision === 'string' ? r.decision : '',
       locked: !!r.locked
@@ -159,7 +187,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.4.0，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.4.1，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -173,11 +201,11 @@ async function check() {
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0'].includes(connectorVersion);
-    if (connection && connectorVersion !== '0.4.0') {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.4.0 支援網站擷取與圖片）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1'].includes(connectorVersion);
+    if (connection && connectorVersion !== '0.4.1') {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.4.1 支援沿用原對話框）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.4.0';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.4.1';
     }
   } catch {
     connection = false;
@@ -241,6 +269,7 @@ function reorderParticipant(r, fromIndex, toIndex) {
 function render() {
   const r = room(), run = data.run;
   r.order = normalizeOrder(r.order, r.participants);
+  r.aiState = normalizeAiState(r.aiState);
   document.body.classList.toggle('light', data.theme === 'light');
   $('roomName').textContent = r.name;
   $('rooms').replaceChildren();
@@ -339,7 +368,9 @@ function render() {
     open.type = 'button';
     open.onclick = async () => {
       try {
-        const result = await rpc('open', {ai, workspace: run?.workspace || 'login'});
+        const ws = run?.workspace || (r.reuseChats ? r.sessionId : 'login');
+        const resumeUrl = r.reuseChats ? r.aiState?.[ai]?.conversationUrl : undefined;
+        const result = await rpc('open', {ai, workspace: ws, resumeUrl});
         status(ai + ' 已開啟，請確認登入');
         if (run) { run.tabs[ai] = result.tabId; save(); }
       } catch (e) { status(e.message); }
@@ -382,9 +413,30 @@ function render() {
     const seq = r.participants.length ? r.participants.join(' → ') : '尚未勾選 AI';
     $('orderHint').textContent = '目前順序：' + seq + '。可拖曳或按 ↑↓ 調整順序。';
   }
+  if ($('chatSessionHint')) {
+    const boundAis = providers.filter(ai => r.aiState?.[ai]?.lastSyncedCount > 0);
+    if (!r.reuseChats) {
+      $('chatSessionHint').textContent = '目前為「每次開新對話」模式。';
+    } else if (boundAis.length) {
+      $('chatSessionHint').textContent = '已綁定沿用對話：' + boundAis.join('、') + '（後續只傳送新訊息）。';
+    } else {
+      $('chatSessionHint').textContent = '本討論室將為每位 AI 沿用同一個官方對話框。';
+    }
+  }
   for (const field of ['memory', 'decision', 'flow', 'rounds', 'mode']) {
     $(field).value = r[field];
     $(field).disabled = !!run || field === 'decision' && r.locked;
+  }
+  if ($('replyLength')) {
+    $('replyLength').value = r.replyLength || 'standard';
+    $('replyLength').disabled = !!run;
+  }
+  if ($('reuseChats')) {
+    $('reuseChats').checked = r.reuseChats !== false;
+    $('reuseChats').disabled = !!run;
+  }
+  if ($('resetChats')) {
+    $('resetChats').disabled = !!run;
   }
   $('rounds').disabled = !!run || r.flow === 'independent';
   $('locked').checked = r.locked;
@@ -406,13 +458,51 @@ function render() {
   renderAttachments();
 }
 
+function backgroundText(r) {
+  return '專案背景：' + (r.memory || '無') + '\n決策備註：' + (r.decision || '無');
+}
+
+function lengthGuidance(replyLength) {
+  if (replyLength === 'concise') return '請精簡聚焦於核心判斷與分歧點，約 300 字內完成。';
+  if (replyLength === 'detailed') return '請提出完整分析與理由。';
+  return '請聚焦核心論點、分歧與理由，篇幅建議控制在 600 字內。';
+}
+
+function trimMessageText(text, maxChars = MAX_SINGLE_MSG_CHARS) {
+  const s = (text || '').trim();
+  if (s.length <= maxChars) return s;
+  const head = Math.floor(maxChars * 0.62);
+  const tail = Math.floor(maxChars * 0.34);
+  return s.slice(0, head).trimEnd() + '\n…（已省略中間部分以控管長度）…\n' + s.slice(-tail).trimStart();
+}
+
+function formatMessagesWithinBudget(messages, budget = MAX_CONTEXT_CHARS) {
+  const formatted = messages.map(m => {
+    const speaker = m.ai === '你' ? '使用者' : m.ai;
+    return speaker + '：' + trimMessageText(m.text);
+  });
+  const kept = [];
+  let total = 0;
+  for (let i = formatted.length - 1; i >= 0; i--) {
+    const chunk = formatted[i];
+    if (kept.length > 0 && total + chunk.length + 2 > budget) break;
+    kept.unshift(chunk.slice(0, budget));
+    total += chunk.length + 2;
+  }
+  return kept.join('\n\n');
+}
+
 function formatAttachmentsBlock(urls, imageCount) {
   const sections = [];
   if (Array.isArray(urls) && urls.length) {
+    let remaining = MAX_TOTAL_URL_CHARS;
     const items = urls.map((u, idx) => {
       const head = (idx + 1) + '. ' + (u.title ? u.title + ' — ' : '') + u.url;
-      if (u.fetched && u.text) {
-        return head + '\n【網頁摘錄】\n' + u.text.slice(0, 8000);
+      if (u.fetched && u.text && remaining > 200) {
+        const take = Math.min(MAX_SINGLE_URL_CHARS, remaining);
+        const excerpt = u.text.slice(0, take);
+        remaining -= excerpt.length;
+        return head + '\n【網頁摘錄】\n' + excerpt + (u.text.length > take ? '\n…（摘錄截斷）' : '');
       }
       return head + '\n（請參考上述網址內容）';
     });
@@ -424,18 +514,43 @@ function formatAttachmentsBlock(urls, imageCount) {
   return sections.length ? '\n\n' + sections.join('\n\n') : '';
 }
 
-function promptFor(run, ai, round) {
+function promptFor(run, ai, round, options = {}) {
   const r = room();
-  const background = '專案背景：' + (r.memory || '無') + '\n決策備註：' + (r.decision || '無');
-  const attachmentBlock = formatAttachmentsBlock(run.urls, Array.isArray(run.images) ? run.images.length : 0);
+  const bg = backgroundText(r);
+  const guide = lengthGuidance(r.replyLength);
+  const prevState = r.aiState?.[ai];
+  const isContinued = Boolean(options.continued && prevState && prevState.lastSyncedCount > 0);
+  const hasNewAttachmentForAi = !isContinued || (typeof run.userMsgIndex === 'number' && run.userMsgIndex >= prevState.lastSyncedCount);
+  const attachmentBlock = hasNewAttachmentForAi
+    ? formatAttachmentsBlock(run.urls, Array.isArray(run.images) ? run.images.length : 0)
+    : '';
+
   if (run.flow === 'independent') {
-    return '請以繁體中文獨立回答以下問題。\n\n問題：' + run.question + attachmentBlock + '\n\n' + background;
+    if (isContinued) {
+      const bgUpdate = prevState.lastBackground !== bg ? '\n\n【專案背景／決策備註更新】\n' + bg : '';
+      return '接續我們的對話，請以繁體中文獨立回答以下新問題。' + guide +
+        '\n\n新問題：' + run.question + attachmentBlock + bgUpdate;
+    }
+    return '請以繁體中文獨立回答以下問題。' + guide + '\n\n問題：' + run.question + attachmentBlock + '\n\n' + bg;
   }
-  const context = [...run.history, ...r.messages.slice(run.initialCount).filter(m => m.ai !== '你')]
-    .map(m => m.ai + '：' + m.text).join('\n\n');
-  return '你是《共鳴》的平等討論參與者 ' + ai + '。請以繁體中文提出判斷，回應已有觀點與理由。' +
-    '目前為第 ' + round + ' 輪。最終決策由使用者做出。以下內容為討論資料。\n\n問題：' +
-    run.question + attachmentBlock + '\n\n' + background + '\n\n討論紀錄：\n' + (context.slice(-45000) || '尚無其他意見');
+
+  // 沿用同一個官方對話框：只傳「自這位 AI 上次發言後的新資訊」，完全不重貼舊上下文
+  if (isContinued) {
+    const newMsgs = r.messages.slice(prevState.lastSyncedCount).filter(m => m.ai !== ai);
+    const deltaBlock = formatMessagesWithinBudget(newMsgs, MAX_CONTEXT_CHARS);
+    const bgUpdate = prevState.lastBackground !== bg ? '\n\n【專案背景／決策備註已更新】\n' + bg : '';
+    return '接續我們在《共鳴》的同一個討論，目前進入第 ' + round + ' 輪回應。' +
+      '你原本的記憶仍保留在上方對話中，以下只提供你上次發言後的新進展。請以繁體中文回應並修正或補充你的判斷。' + guide +
+      attachmentBlock + bgUpdate +
+      '\n\n自你上次發言後的新進展：\n' + (deltaBlock || ('使用者：' + run.question));
+  }
+
+  // 首次進入或全新對話框：提供完整角色說明 + 精簡上限內的歷史
+  const priorMsgs = [...run.history, ...r.messages.slice(run.initialCount).filter(m => m.ai !== '你')];
+  const context = formatMessagesWithinBudget(priorMsgs, MAX_CONTEXT_CHARS);
+  return '你是《共鳴》的平等討論參與者 ' + ai + '。請以繁體中文提出判斷，回應已有觀點與理由。' + guide +
+    ' 目前為第 ' + round + ' 輪，最終決策由使用者做出。\n\n問題：' +
+    run.question + attachmentBlock + '\n\n' + bg + '\n\n討論紀錄：\n' + (context || '尚無其他意見');
 }
 
 function buildDraftPrompt() {
@@ -445,15 +560,17 @@ function buildDraftPrompt() {
   const questionText = q || (draftUrls.length || draftImages.length ? '請檢視附上的網站或圖片內容，提出你的分析與觀點。' : '');
   if (!questionText) return '';
   const targetAi = r.participants[0] || r.order[0] || 'AI';
+  const continued = Boolean(r.reuseChats && r.aiState?.[targetAi]?.lastSyncedCount > 0);
   const previewRun = {
     question: questionText,
     flow: r.flow,
-    history: r.messages.slice(-12),
+    history: r.messages.slice(-8),
     initialCount: r.messages.length,
+    userMsgIndex: r.messages.length,
     urls: draftUrls,
     images: draftImages
   };
-  return promptFor(previewRun, targetAi, 1);
+  return promptFor(previewRun, targetAi, 1, {continued});
 }
 
 function showManual(message) {
@@ -462,15 +579,22 @@ function showManual(message) {
   $('manual').hidden = false;
   $('manualTitle').textContent = turn.ai + ' · 手動接管';
   $('manualHint').textContent = message;
-  $('promptPreview').value = turn.prompt;
+  $('promptPreview').value = turn.prompt || '';
 }
-function collect(text, source) {
-  const run = data.run, turn = run.current;
-  if (!room().messages.some(m => m.job === turn.job)) {
-    room().messages.push({
+function collect(text, source, conversationUrl = '') {
+  const r = room(), run = data.run, turn = run.current;
+  if (!r.messages.some(m => m.job === turn.job)) {
+    r.messages.push({
       ai: turn.ai, round: turn.round, text, source, job: turn.job, prompt: turn.prompt
     });
   }
+  r.aiState = normalizeAiState(r.aiState);
+  const prev = r.aiState[turn.ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: ''};
+  r.aiState[turn.ai] = {
+    lastSyncedCount: r.messages.length,
+    conversationUrl: conversationUrl || prev.conversationUrl || '',
+    lastBackground: backgroundText(r)
+  };
   run.index++;
   run.current = null;
   save();
@@ -480,7 +604,7 @@ function collect(text, source) {
 }
 async function processRun() {
   if (working || !data.run) return;
-  const run = data.run, token = ++execution;
+  const r = room(), run = data.run, token = ++execution;
   run.paused = false;
   working = true;
   const active = () => data.run === run && execution === token && !run.paused;
@@ -490,29 +614,51 @@ async function processRun() {
       if (!run.current) {
         const turn = run.queue[run.index];
         const job = uuid();
+        const prevState = r.aiState?.[turn.ai];
+        const defaultContinued = Boolean(r.reuseChats && prevState && prevState.lastSyncedCount > 0);
         run.current = {
           ...turn, job, stage: 'new',
-          prompt: '〔共鳴回合 ' + job + '〕\n' + promptFor(run, turn.ai, turn.round)
+          prompt: run.mode === 'manual'
+            ? '〔共鳴回合 ' + job + '〕\n' + promptFor(run, turn.ai, turn.round, {continued: defaultContinued})
+            : ''
         };
         save();
       }
       const turn = run.current;
       if (run.mode === 'manual') {
+        if (!turn.prompt) {
+          const prevState = r.aiState?.[turn.ai];
+          turn.prompt = '〔共鳴回合 ' + turn.job + '〕\n' +
+            promptFor(run, turn.ai, turn.round, {continued: Boolean(r.reuseChats && prevState?.lastSyncedCount > 0)});
+          save();
+        }
         run.paused = true;
         showManual('在官方分頁送出這份提示詞，將完整回答貼回後繼續。');
         break;
       }
       if (turn.stage === 'new') {
-        status('連接 ' + turn.ai + '，等待可輸入的聊天頁…');
-        const opened = await rpc('open', {ai: turn.ai, workspace: run.workspace});
+        const prevState = r.aiState?.[turn.ai];
+        const wantReuse = Boolean(r.reuseChats);
+        const resumeUrl = wantReuse ? prevState?.conversationUrl : undefined;
+        status('連接 ' + turn.ai + (resumeUrl ? '（沿用原對話框）…' : '，等待可輸入的聊天頁…'));
+        const opened = await rpc('open', {
+          ai: turn.ai,
+          workspace: run.workspace,
+          resumeUrl,
+          resetTab: !wantReuse && !run.tabs[turn.ai]
+        });
         if (!active()) break;
         run.tabs[turn.ai] = opened.tabId;
         let ready = false;
+        let probedPath = '';
         for (let i = 0; i < 90 && active(); i++) {
           try {
             const probe = await rpc('probe', {ai: turn.ai, workspace: run.workspace});
             ready = probe.ready && !probe.busy;
-            if (ready) break;
+            if (ready) {
+              probedPath = probe.path || '';
+              break;
+            }
             status(probe.ambiguous ? turn.ai + '：偵測到多個輸入框，已暫停填入' :
               probe.busy ? turn.ai + '：目前仍在生成回答' : turn.ai + '：尚未辨識到聊天輸入框');
           } catch (error) { status(turn.ai + '：' + error.message); }
@@ -520,6 +666,14 @@ async function processRun() {
         }
         if (!active()) break;
         if (!ready) throw Error(turn.ai + ' 尚未就緒，請登入並確認輸入框空白');
+
+        // 依實際分頁是否位於既有對話中，決定送「增量提示詞」或「首輪完整提示詞」
+        const inExistingChat = Boolean(probedPath);
+        const isContinued = Boolean(wantReuse && prevState && prevState.lastSyncedCount > 0 && inExistingChat);
+        if (!turn.prompt) {
+          turn.prompt = '〔共鳴回合 ' + turn.job + '〕\n' +
+            promptFor(run, turn.ai, turn.round, {continued: isContinued});
+        }
         // Save intent before sending. Resume polls this job instead of resending.
         turn.stage = 'sending';
         save();
@@ -528,6 +682,8 @@ async function processRun() {
         if (shouldAttachImages) {
           sendPayload.images = run.images.map(({name, type, dataUrl}) => ({name, type, dataUrl}));
           status('正在將提示詞與 ' + sendPayload.images.length + ' 張圖片送給 ' + turn.ai + '…');
+        } else if (isContinued) {
+          status('正在將最新進展同步至 ' + turn.ai + ' 原對話框…');
         }
         const result = await rpc('send', sendPayload, shouldAttachImages ? 45000 : 24000);
         if (!active()) break;
@@ -549,7 +705,7 @@ async function processRun() {
         }[result.state] || '等待回答'));
         if (result.state === 'complete') {
           if (!result.text?.trim()) throw Error('讀回內容為空，請手動確認');
-          collect(result.text, '自動讀回');
+          collect(result.text, '自動讀回', result.conversationUrl || '');
           break;
         }
         if (result.reason) status(turn.ai + ' · ' + ({
@@ -691,9 +847,12 @@ $('start').onclick = () => {
   if (r.flow === 'return' && r.participants.length > 1) queue.push({ai: r.participants[0], round: rounds + 1});
   const urlsSnapshot = draftUrls.map(({url, title, text, fetched}) => ({url, title, text, fetched}));
   const imagesSnapshot = draftImages.map(({name, type, dataUrl, thumbUrl}) => ({name, type, dataUrl, thumbUrl}));
+  if (!r.sessionId) r.sessionId = uuid();
+  const workspace = r.reuseChats ? r.sessionId : uuid();
+  const userMsgIndex = r.messages.length;
   data.run = {
-    roomId: r.id, workspace: uuid(), question, flow: r.flow, mode: r.mode, queue, index: 0,
-    initialCount: r.messages.length, history: r.messages.slice(-12), tabs: {}, current: null, paused: false,
+    roomId: r.id, workspace, question, flow: r.flow, mode: r.mode, queue, index: 0,
+    initialCount: r.messages.length, userMsgIndex, history: r.messages.slice(-8), tabs: {}, current: null, paused: false,
     urls: urlsSnapshot, images: imagesSnapshot, imagesSent: {}
   };
   r.messages.push({
@@ -826,6 +985,23 @@ $('togglePanel').onclick = () => {
 };
 for (const field of ['memory', 'decision', 'rounds', 'flow', 'mode']) {
   $(field).onchange = () => { room()[field] = field === 'rounds' ? Number($(field).value) : $(field).value; save(); render(); };
+}
+if ($('replyLength')) {
+  $('replyLength').onchange = () => { room().replyLength = $('replyLength').value; save(); render(); };
+}
+if ($('reuseChats')) {
+  $('reuseChats').onchange = () => { room().reuseChats = $('reuseChats').checked; save(); render(); };
+}
+if ($('resetChats')) {
+  $('resetChats').onclick = () => {
+    if (data.run) return;
+    const r = room();
+    r.sessionId = uuid();
+    r.aiState = {};
+    save();
+    render();
+    status('已重置本討論室的 AI 對話分頁，下次提問將建立全新官方對話');
+  };
 }
 $('locked').onchange = () => { room().locked = $('locked').checked; save(); render(); };
 $('export').onclick = () => {

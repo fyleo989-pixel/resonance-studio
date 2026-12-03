@@ -113,25 +113,48 @@ function sanitizeImages(images) {
     };
   });
 }
-async function aiTab(key, ai, open) {
-  const saved = await get(key);
+function safeResumeUrl(ai, resumeUrl) {
+  if (!resumeUrl || typeof resumeUrl !== 'string') return null;
+  try {
+    const expectedOrigin = new URL(urls[ai]).origin;
+    const parsed = new URL(resumeUrl);
+    if (parsed.origin === expectedOrigin && parsed.pathname && parsed.pathname !== '/') {
+      return parsed.href;
+    }
+  } catch {}
+  return null;
+}
+async function aiTab(key, ai, open, options = {}) {
+  const {resumeUrl, resetTab} = options;
+  const saved = resetTab ? null : await get(key);
   if (saved) {
     let tab;
     try {
       tab = await chrome.tabs.get(saved);
     } catch (error) {
-      throw Error('原 AI 分頁已關閉（'+error.message+'），請結束本次後開始新討論');
+      if (!open) {
+        throw Error('原 AI 分頁已關閉（'+error.message+'），請結束本次後開始新討論');
+      }
+      // 開啟階段若原分頁已關閉，自動重新開啟（優先沿用上次的官方對話網址）
+      tab = null;
     }
-    const address = tab.url || tab.pendingUrl;
-    if (address && new URL(address).origin !== new URL(urls[ai]).origin) {
-      throw Error('AI 分頁目前位於 '+new URL(address).origin+'，請回到 '+urls[ai]);
+    if (tab) {
+      const address = tab.url || tab.pendingUrl;
+      if (address && new URL(address).origin !== new URL(urls[ai]).origin) {
+        if (!open) {
+          throw Error('AI 分頁目前位於 '+new URL(address).origin+'，請回到 '+urls[ai]);
+        }
+        tab = null;
+      } else {
+        return {tab, reused: true};
+      }
     }
-    return tab;
   }
   if (!open) throw Error('找不到原 AI 分頁，請手動接管');
-  const tab = await chrome.tabs.create({url:urls[ai],active:true,openerTabId:Number(key.split(':')[1])});
+  const targetUrl = (!resetTab && safeResumeUrl(ai, resumeUrl)) || urls[ai];
+  const tab = await chrome.tabs.create({url:targetUrl,active:true,openerTabId:Number(key.split(':')[1])});
   await put(key,tab.id);
-  return tab;
+  return {tab, reused: targetUrl !== urls[ai]};
 }
 async function message(tabId, payload, expectedOrigin) {
   try {
@@ -203,8 +226,11 @@ async function handle(m, sender) {
         });
       }
     }
-    const tab = await aiTab(scope,m.ai,m.action === 'open');
-    if (m.action === 'open') return {tabId:tab.id};
+    const {tab, reused} = await aiTab(scope,m.ai,m.action === 'open',{resumeUrl:m.resumeUrl,resetTab:m.resetTab});
+    if (m.action === 'open') {
+      const address = tab.url || tab.pendingUrl || '';
+      return {tabId:tab.id, reused, url:address};
+    }
     if (m.action === 'focus') {
       await chrome.tabs.update(tab.id,{active:true});
       await chrome.windows.update(tab.windowId,{focused:true});
@@ -275,7 +301,9 @@ async function handle(m, sender) {
       if (result.state === 'candidate' && job.text && stableMs >= requiredStableMs) {
         job.state='complete';
         await put(jobKey,job);
-        return {state:'complete',text:job.text,diagnostic:{...result.diagnostic,stableMs}};
+        const boundPath = !isProvisionalPath(job.bound) ? job.bound : (!isProvisionalPath(result.path) ? result.path : '');
+        const conversationUrl = boundPath ? expectedOrigin + boundPath : '';
+        return {state:'complete',text:job.text,conversationUrl,diagnostic:{...result.diagnostic,stableMs}};
       }
       await put(jobKey,job);
       if (job.error && result.state === 'waiting') throw Error(job.error);

@@ -13,6 +13,8 @@
       job: m.job,
       prompt: m.prompt,
       url: typeof m.url === 'string' ? m.url : undefined,
+      resumeUrl: typeof m.resumeUrl === 'string' ? m.resumeUrl : undefined,
+      resetTab: Boolean(m.resetTab),
       images: Array.isArray(m.images) ? m.images : undefined,
       recoveryTabId: Number.isInteger(m.recoveryTabId) ? m.recoveryTabId : undefined
     };

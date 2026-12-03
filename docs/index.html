@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.4.0">
+<link rel="stylesheet" href="style.css?v=0.4.1">
 </head>
 <body>
 <div class="layout">
@@ -18,9 +18,9 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.4.0" download>下載 Edge 連接器 v0.4.0</a>
+<a href="connector.zip?v=0.4.1" download>下載 Edge 連接器 v0.4.1</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.4.0</small>
+<small>共鳴 Web · v0.4.1</small>
 </div>
 </aside>
 <main>
@@ -75,6 +75,10 @@
 <label>討論方式<select id="flow"><option value="relay">依序接話</option><option value="return">依序接話，最後回到第一位</option><option value="independent">同題各答</option></select></label>
 <label>接話輪數<select id="rounds"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
 <label>連接方式<select id="mode"><option value="auto">自動送出並收回回答</option><option value="manual">手動貼回回答</option></select></label>
+<label>回答篇幅<select id="replyLength"><option value="concise">精簡重點（約 300 字內）</option><option value="standard">標準分析（約 600 字內）</option><option value="detailed">深入詳述（不限字數）</option></select></label>
+<label class="check"><input id="reuseChats" type="checkbox">沿用同一個 AI 對話框（只傳新訊息）</label>
+<button id="resetChats" class="secondary" type="button">重置 AI 對話分頁（改開新對話）</button>
+<p id="chatSessionHint" class="muted">目前尚未綁定官方對話分頁。</p>
 <p id="orderHint" class="muted">目前順序：ChatGPT → Claude → Gemini。可拖曳或使用 ↑↓ 調整順序。</p>
 <hr>
 <h2>專案背景</h2>
@@ -84,10 +88,10 @@
 <label class="sr-only" for="decision">決策備註</label>
 <textarea id="decision" rows="3" placeholder="已決定的方向"></textarea>
 <label class="check"><input id="locked" type="checkbox">鎖定備註</label>
-<p class="muted">開始新討論時會建立新的官方對話。請保留共鳴與 AI 分頁，直到完成。</p>
+<p class="muted">開啟「沿用同一個 AI 對話框」時，同討論室會持續在各自的官方對話中接續聊天，只傳送新資訊大幅節省上下文。</p>
 <a href="setup.html">安裝與使用說明</a>
 </aside>
 </div>
-<script src="app.js?v=0.4.0"></script>
+<script src="app.js?v=0.4.1"></script>
 </body>
 </html>

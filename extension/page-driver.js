@@ -883,9 +883,12 @@ export async function runPageAction(m) {
           editables
         };
       }
+      let currentPath = '';
+      try { currentPath = path(); } catch {}
       result = {
         ready: Boolean(found.element),
         busy: Boolean(first(config.stop)),
+        path: currentPath,
         editorSelector: found.selector,
         ambiguous: Boolean(found.ambiguous),
         diagnostic
