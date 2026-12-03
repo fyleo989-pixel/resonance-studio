@@ -1,4 +1,4 @@
-# 共鳴 · Resonance Studio Web v0.5.8
+# 共鳴 · Resonance Studio Web v0.5.9
 
 一個讓 **ChatGPT、Claude、Gemini** 共同參與討論的跨 AI 對話介面。以純靜態 GitHub Pages 網站運作，可依需求為每位 AI 自由混搭 **官方 API**、**安全手動（零腳本注入）** 或 **Edge 自動網頁連接器**。
 
@@ -55,7 +55,7 @@
 1. 從網站左側下載 `connector.zip` 並解壓縮（或直接使用專案中的 `extension/` 資料夾）。
 2. 在 Edge 網址列開啟 `edge://extensions/`，打開「開發人員模式」。
 3. 點「載入解壓縮的擴充功能」，選擇含有 `manifest.json` 的 `extension` 資料夾。
-4. 回到共鳴網站按 `Ctrl+F5` 重新整理，看到上方顯示「Edge 連接器 v0.5.8 已連線」即可使用。
+4. 回到共鳴網站按 `Ctrl+F5` 重新整理，看到上方顯示「Edge 連接器 v0.5.9 已連線」即可使用。
 
 > 連接器只接受本專案網站路徑與本機 `localhost` 的請求。若變更 GitHub 帳號或專案名稱，請同步修改 `extension/manifest.json` 與 `extension/worker.js` 中的配對網址，並重新打包 `docs/connector.zip`。
 

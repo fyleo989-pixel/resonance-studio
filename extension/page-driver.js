@@ -304,13 +304,41 @@ export async function runPageAction(m) {
     throw Error('分頁離開支援的聊天畫面（目前路徑：' + (pathname || '/') + '）');
   }
 
+  function editableRawText(input) {
+    const parts = [];
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (node.nodeValue) parts.push(node.nodeValue);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const tag = node.tagName;
+        if (tag === 'BR') { parts.push('\n'); return; }
+        if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'NOSCRIPT') return;
+        if (node.getAttribute?.('aria-hidden') === 'true' || node.classList?.contains('sr-only')) return;
+        if (BLOCK_TAGS.has(tag) && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n');
+      }
+      for (const child of node.childNodes || []) walk(child);
+    }
+    walk(input);
+    return parts.join('');
+  }
+
   function inputText(input) {
     if (typeof input.value === 'string') return input.value;
-    // 只讀可見的 innerText，避免讀到 contenteditable 內隱藏的 placeholder 或輔助標籤
-    const text = input.innerText || '';
+    const inner = input.innerText || '';
     const placeholder = input.getAttribute?.('data-placeholder') || input.getAttribute?.('aria-placeholder') || '';
-    if (placeholder && normal(text) === normal(placeholder)) return '';
-    return text;
+    const innerNorm = normal(inner);
+    if (placeholder && innerNorm === normal(placeholder)) return '';
+    // contenteditable 若因捲動或 content-visibility: auto 略過上方段落排版，innerText 會遺漏開頭文字；
+    // 在輸入框非空（或含共鳴回合標記）時，改取更完整的 DOM 文字內容。
+    const raw = editableRawText(input);
+    const rawNorm = normal(raw);
+    if (placeholder && rawNorm === normal(placeholder)) return '';
+    if (!innerNorm && !raw.includes('〔共鳴回合 ')) return '';
+    return rawNorm.length > innerNorm.length ? raw : inner;
   }
 
   const BLOCK_TAGS = new Set(['P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE', 'SECTION', 'ARTICLE', 'TR', 'HR']);
@@ -776,6 +804,35 @@ export async function runPageAction(m) {
       .replace(/[`*_~#>|]/g, '');
   }
 
+  function focusEnd(input) {
+    input.focus();
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(input);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch {}
+  }
+
+  function insertViaPaste(input, text) {
+    focusEnd(input);
+    try {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', text);
+      const pasteEvent = new ClipboardEvent('paste', {
+        bubbles: true, cancelable: true, clipboardData: dt
+      });
+      input.dispatchEvent(pasteEvent);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function insertPrompt(input, text, job) {
     input.focus();
     const expectedLen = normal(text).length;
@@ -793,49 +850,38 @@ export async function runPageAction(m) {
       input.dispatchEvent(new InputEvent('input', {
         bubbles: true, composed: true, inputType: 'insertText', data: text
       }));
-      return true;
+      return 'textarea';
     }
 
-    // Claude 的 ProseMirror 編輯器用 execCommand 寫入多行文字時容易吞掉開頭段落，優先使用原生 <p> 段落寫入
-    if (host === 'claude.ai' && text.includes('\n')) {
-      if (insertAsParagraphs(input, text) && isComplete()) return true;
+    // Claude（Tiptap / ProseMirror）優先使用原生剪貼簿 paste 事件（同步更新編輯器內部狀態），再備援 <p> 段落寫入
+    if (host === 'claude.ai') {
+      insertViaPaste(input, text);
+      if (isComplete()) return 'paste';
       clearInput(input);
+      if (text.includes('\n')) {
+        if (insertAsParagraphs(input, text) && isComplete()) return 'paragraphs';
+        clearInput(input);
+      }
     }
 
     // 明確把游標放進 contenteditable 編輯器內，避免背景分頁時 execCommand 無效
-    try {
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(input);
-        range.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-    } catch {}
+    focusEnd(input);
 
     // 方式 1：標準 execCommand（同時檢查開頭 job 識別碼與總字數是否完整）
     let inserted = false;
     try {
       inserted = document.execCommand('insertText', false, text);
     } catch {}
-    if (inserted && isComplete()) return true;
+    if (inserted && isComplete()) return 'execCommand';
 
     // 方式 2：ProseMirror / Quill 原生 <p> 段落寫入
     clearInput(input);
-    if (insertAsParagraphs(input, text) && isComplete()) return true;
+    if (insertAsParagraphs(input, text) && isComplete()) return 'paragraphs';
 
     // 方式 3：透過模擬貼上事件寫入
     clearInput(input);
-    try {
-      const dt = new DataTransfer();
-      dt.setData('text/plain', text);
-      const pasteEvent = new ClipboardEvent('paste', {
-        bubbles: true, cancelable: true, clipboardData: dt
-      });
-      input.dispatchEvent(pasteEvent);
-    } catch {}
-    if (normal(inputText(input))) return true;
+    insertViaPaste(input, text);
+    if (isComplete() || normal(inputText(input))) return 'paste-fallback';
 
     // 方式 4：最後備援直接寫入文字節點並派發 input 事件
     try {
@@ -844,7 +890,7 @@ export async function runPageAction(m) {
         bubbles: true, composed: true, inputType: 'insertText', data: text
       }));
     } catch {}
-    return Boolean(normal(inputText(input)));
+    return normal(inputText(input)) ? 'textContent' : '';
   }
 
   function textMatchesPrompt(actual, expected, job, rawPrompt) {
@@ -998,7 +1044,8 @@ export async function runPageAction(m) {
       await attachImages(input, m.images);
       input = composer().element || input;
     }
-    if (!insertPrompt(input, m.prompt, m.job)) {
+    const insertMethod = insertPrompt(input, m.prompt, m.job);
+    if (!insertMethod) {
       throw Error('無法填入提示詞，請手動接管');
     }
     let sawInput = false;
@@ -1019,15 +1066,18 @@ export async function runPageAction(m) {
       const actual = normal(inputText(currentInput));
       if (!actual) { sawEmpty = true; continue; }
       if (!textMatchesPrompt(actual, expected, m.job, m.prompt)) {
-        // 若編輯器在第一個 tick 非同步吞掉開頭段落，自動清空並用原生 <p> 段落重填一次
+        // 若編輯器在第一個 tick 非同步改寫內容，自動改換方式重填一次
         if (!repairedOnce && currentInput.tagName !== 'TEXTAREA') {
           repairedOnce = true;
           clearInput(currentInput);
-          insertAsParagraphs(currentInput, m.prompt);
+          if (insertMethod !== 'paste') insertViaPaste(currentInput, m.prompt);
+          else insertAsParagraphs(currentInput, m.prompt);
           continue;
         }
         const plainLen = normal(stripMarkdownSyntax(m.prompt)).length;
-        throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 ' + expected.length + '/純文 ' + plainLen + ' 字元，實際 ' + actual.length + ' 字元，含識別碼:' + (m.job ? actual.includes(m.job) : true) + '，頭段：「' + actual.slice(0, 22) + '」，尾段：「' + actual.slice(-18) + '」）');
+        const innerLen = normal(currentInput.innerText || '').length;
+        const rawLen = normal(editableRawText(currentInput)).length;
+        throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 ' + expected.length + '/純文 ' + plainLen + '，實際 inner=' + innerLen + '/raw=' + rawLen + '，方法:' + insertMethod + '，子節點:' + (currentInput.children?.length || 0) + '，含識別碼:' + (m.job ? actual.includes(m.job) : true) + '，頭段：「' + actual.slice(0, 22) + '」，尾段：「' + actual.slice(-18) + '」）');
       }
       sawEmpty = false;
       const button = first(config.send) || currentInput.form?.querySelector('button[type="submit"],input[type="submit"]');
