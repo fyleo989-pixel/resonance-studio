@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.5.7', steps: localDiagnostics, connector: result.entries
+      website: '0.5.8', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -268,7 +268,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.5.7，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.5.8，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -303,11 +303,11 @@ async function check() {
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7'].includes(connectorVersion);
-    if (connection && connectorVersion !== '0.5.7') {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.7）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8'].includes(connectorVersion);
+    if (connection && connectorVersion !== '0.5.8') {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.5.8）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.7';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.5.8';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -1247,7 +1247,7 @@ async function runOfficialApiTurn(r, run, turn) {
 
   status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
   let result;
-  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7'].includes(connectorVersion)) {
+  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8'].includes(connectorVersion)) {
     result = await rpc('apiChat', payload, 125000);
   } else {
     result = await callOfficialApiDirect(payload);
@@ -1817,6 +1817,16 @@ for (const ai of providers) {
 
 $('check').onclick = check;
 $('refreshDiagnostics').onclick = refreshDiagnostics;
+if ($('copyDiagnostics')) {
+  $('copyDiagnostics').onclick = async () => {
+    if (connection) {
+      try { await refreshDiagnostics(); } catch {}
+    }
+    const text = ($('diagnosticLog')?.textContent || '').trim();
+    if (!text || text === '尚無執行紀錄') return status('目前尚無診斷紀錄可複製');
+    await copyText(text, '診斷紀錄已複製');
+  };
+}
 $('newRoom').onclick = () => {
   const r = fresh();
   data.rooms.push(r);

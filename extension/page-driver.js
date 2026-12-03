@@ -776,14 +776,16 @@ export async function runPageAction(m) {
       .replace(/[`*_~#>|]/g, '');
   }
 
-  function insertPrompt(input, text) {
+  function insertPrompt(input, text, job) {
     input.focus();
     const expectedLen = normal(text).length;
     const plainExpectedLen = normal(stripMarkdownSyntax(text)).length || expectedLen;
     const minCompleteLen = Math.floor(Math.min(expectedLen, plainExpectedLen) * 0.82);
     const isComplete = () => {
-      const len = normal(inputText(input)).length;
-      return len > 0 && len >= minCompleteLen;
+      const cur = normal(inputText(input));
+      if (!cur || cur.length < minCompleteLen) return false;
+      if (job && !cur.includes(job)) return false;
+      return true;
     };
 
     if (input.tagName === 'TEXTAREA') {
@@ -792,6 +794,12 @@ export async function runPageAction(m) {
         bubbles: true, composed: true, inputType: 'insertText', data: text
       }));
       return true;
+    }
+
+    // Claude 的 ProseMirror 編輯器用 execCommand 寫入多行文字時容易吞掉開頭段落，優先使用原生 <p> 段落寫入
+    if (host === 'claude.ai' && text.includes('\n')) {
+      if (insertAsParagraphs(input, text) && isComplete()) return true;
+      clearInput(input);
     }
 
     // 明確把游標放進 contenteditable 編輯器內，避免背景分頁時 execCommand 無效
@@ -806,14 +814,14 @@ export async function runPageAction(m) {
       }
     } catch {}
 
-    // 方式 1：標準 execCommand（並驗證是否完整填入，防止 ProseMirror 遇到長多行 Markdown 時截斷）
+    // 方式 1：標準 execCommand（同時檢查開頭 job 識別碼與總字數是否完整）
     let inserted = false;
     try {
       inserted = document.execCommand('insertText', false, text);
     } catch {}
     if (inserted && isComplete()) return true;
 
-    // 方式 2：ProseMirror / Quill 原生 <p> 段落寫入（解決 Claude 長多行 Markdown 填入截斷問題）
+    // 方式 2：ProseMirror / Quill 原生 <p> 段落寫入
     clearInput(input);
     if (insertAsParagraphs(input, text) && isComplete()) return true;
 
@@ -990,12 +998,13 @@ export async function runPageAction(m) {
       await attachImages(input, m.images);
       input = composer().element || input;
     }
-    if (!insertPrompt(input, m.prompt)) {
+    if (!insertPrompt(input, m.prompt, m.job)) {
       throw Error('無法填入提示詞，請手動接管');
     }
     let sawInput = false;
     let sawEmpty = false;
     let sawButton = false;
+    let repairedOnce = false;
     const expected = normal(m.prompt);
     const maxLoops = hasFiles ? 150 : hasImages ? 90 : 40;
     for (let i = 0; i < maxLoops; i++) {
@@ -1010,8 +1019,15 @@ export async function runPageAction(m) {
       const actual = normal(inputText(currentInput));
       if (!actual) { sawEmpty = true; continue; }
       if (!textMatchesPrompt(actual, expected, m.job, m.prompt)) {
+        // 若編輯器在第一個 tick 非同步吞掉開頭段落，自動清空並用原生 <p> 段落重填一次
+        if (!repairedOnce && currentInput.tagName !== 'TEXTAREA') {
+          repairedOnce = true;
+          clearInput(currentInput);
+          insertAsParagraphs(currentInput, m.prompt);
+          continue;
+        }
         const plainLen = normal(stripMarkdownSyntax(m.prompt)).length;
-        throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 ' + expected.length + '/純文 ' + plainLen + ' 字元，實際 ' + actual.length + ' 字元，尾段：「' + actual.slice(-18) + '」）');
+        throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 ' + expected.length + '/純文 ' + plainLen + ' 字元，實際 ' + actual.length + ' 字元，含識別碼:' + (m.job ? actual.includes(m.job) : true) + '，頭段：「' + actual.slice(0, 22) + '」，尾段：「' + actual.slice(-18) + '」）');
       }
       sawEmpty = false;
       const button = first(config.send) || currentInput.form?.querySelector('button[type="submit"],input[type="submit"]');
