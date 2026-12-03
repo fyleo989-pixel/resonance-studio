@@ -768,12 +768,22 @@ export async function runPageAction(m) {
     }
   }
 
+  function stripMarkdownSyntax(text) {
+    return (text || '')
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/^[ \t]*\|?[\s:|-]+\|?[ \t]*$/gm, '')
+      .replace(/[`*_~#>|]/g, '');
+  }
+
   function insertPrompt(input, text) {
     input.focus();
     const expectedLen = normal(text).length;
+    const plainExpectedLen = normal(stripMarkdownSyntax(text)).length || expectedLen;
+    const minCompleteLen = Math.floor(Math.min(expectedLen, plainExpectedLen) * 0.82);
     const isComplete = () => {
       const len = normal(inputText(input)).length;
-      return len > 0 && len >= Math.floor(expectedLen * 0.88);
+      return len > 0 && len >= minCompleteLen;
     };
 
     if (input.tagName === 'TEXTAREA') {
@@ -829,12 +839,19 @@ export async function runPageAction(m) {
     return Boolean(normal(inputText(input)));
   }
 
-  function textMatchesPrompt(actual, expected, job) {
+  function textMatchesPrompt(actual, expected, job, rawPrompt) {
     if (actual === expected) return true;
-    // ProseMirror / Quill 可能自動將 Markdown 前綴轉為格式區塊，只要包含本回合識別碼且長度合理即通過
-    if (job && actual.includes(job)) {
-      const minLen = Math.min(expected.length, Math.max(20, Math.floor(expected.length * 0.7)));
-      if (actual.length >= minLen) return true;
+    if (!job || !actual.includes(job)) return false;
+    // ProseMirror（特別是 Claude）會把 Markdown 表格、粗體與 [文字](長網址) 轉為富文本節點，
+    // 導致 innerText 字數少於原始 Markdown 字串；以去語法純文字長度與結尾片段核對是否真的有被截斷。
+    const plainExpected = normal(stripMarkdownSyntax(rawPrompt || ''));
+    const refLen = Math.min(expected.length, plainExpected.length || expected.length);
+    if (actual.length >= Math.max(20, Math.floor(refLen * 0.7))) return true;
+    if (plainExpected.length >= 20) {
+      const tail = plainExpected.slice(-14);
+      if (tail && actual.includes(tail) && actual.length >= Math.max(20, Math.floor(refLen * 0.45))) {
+        return true;
+      }
     }
     return false;
   }
@@ -992,8 +1009,9 @@ export async function runPageAction(m) {
       sawInput = true;
       const actual = normal(inputText(currentInput));
       if (!actual) { sawEmpty = true; continue; }
-      if (!textMatchesPrompt(actual, expected, m.job)) {
-        throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 ' + expected.length + ' 字元，實際 ' + actual.length + ' 字元）');
+      if (!textMatchesPrompt(actual, expected, m.job, m.prompt)) {
+        const plainLen = normal(stripMarkdownSyntax(m.prompt)).length;
+        throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 ' + expected.length + '/純文 ' + plainLen + ' 字元，實際 ' + actual.length + ' 字元，尾段：「' + actual.slice(-18) + '」）');
       }
       sawEmpty = false;
       const button = first(config.send) || currentInput.form?.querySelector('button[type="submit"],input[type="submit"]');
@@ -1008,7 +1026,7 @@ export async function runPageAction(m) {
     if (sawButton || first(config.stop)) throw Error('[SEND_DISABLED] 送出按鈕尚未啟用，提示詞已留在輸入框');
 
     const liveInput = composer().element;
-    if (path() !== original || !liveInput || !textMatchesPrompt(normal(inputText(liveInput)), expected, m.job)) {
+    if (path() !== original || !liveInput || !textMatchesPrompt(normal(inputText(liveInput)), expected, m.job, m.prompt)) {
       throw Error('[INPUT_TEXT_CHANGED] 送出前內容再次改變，已暫停送出');
     }
     liveInput.focus();
