@@ -930,29 +930,84 @@ export async function runPageAction(m) {
     const binary = atob(item.dataUrl.slice(comma + 1));
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return new File([bytes], item.name || 'attachment', {type: mime});
+    const lastModified = Number(item.lastModified) > 0 ? Number(item.lastModified) : Date.now();
+    return new File([bytes], item.name || 'attachment', {type: mime, lastModified});
+  }
+
+  function composerAttachmentScope(input) {
+    // 僅鎖定輸入框所在的表單或輸入區容器，絕不掃描整個 main（避免把歷史訊息裡的舊附件算進預覽數）
+    const formOrFieldset = input?.closest?.('form, fieldset, rich-textarea, input-area-v2');
+    if (formOrFieldset) return formOrFieldset;
+    let cur = input;
+    for (let i = 0; i < 4 && cur?.parentElement && cur.parentElement !== document.body && cur.parentElement.tagName !== 'MAIN'; i++) {
+      cur = cur.parentElement;
+    }
+    return cur || document;
   }
 
   function countAttachmentPreviews(input) {
-    const scope = input?.closest?.('form, fieldset, main') || document;
-    return queryIn(scope, 'img[src^="blob:"], img[src^="data:"], [data-testid*="attachment"], [data-testid*="file"], [aria-label*="Remove" i], [aria-label*="移除"]').filter(visible).length;
+    const scope = composerAttachmentScope(input);
+    const selector = [
+      'img[src^="blob:"]',
+      'img[src^="data:"]',
+      'file-preview',
+      'uploader-file-preview',
+      '[data-testid*="attachment" i]',
+      '[data-testid*="file" i]',
+      '[class*="attachment" i]',
+      '[class*="file-chip" i]',
+      'button[aria-label*="Remove" i]',
+      'button[aria-label*="移除"]',
+      'button[aria-label*="Delete" i]',
+      'button[aria-label*="刪除"]'
+    ].join(', ');
+    return queryIn(scope, selector).filter(el => visible(el) && el.tagName !== 'INPUT').length;
   }
 
-  function findFileInput(input, preferNonImageOnly) {
-    const formScope = input.closest?.('form, fieldset') || document;
-    let fileInputs = queryIn(formScope, 'input[type="file"]');
-    if (!fileInputs.length) fileInputs = query('input[type="file"]');
-    if (!fileInputs.length) return null;
-    if (preferNonImageOnly) {
-      return fileInputs.find(el => {
-        const accept = (el.getAttribute('accept') || '').toLowerCase();
-        return !accept || accept.includes('*') || accept.includes('pdf') || !accept.startsWith('image/');
-      }) || fileInputs[0];
+  function findFileInputs(input, preferNonImageOnly) {
+    const scope = composerAttachmentScope(input);
+    const scoped = queryIn(scope, 'input[type="file"]');
+    const all = query('input[type="file"]');
+    const seen = new Set();
+    const ordered = [];
+    for (const el of [...scoped, ...all]) {
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      ordered.push(el);
     }
-    return fileInputs.find(el => {
+    const score = el => {
+      const inScope = scoped.includes(el) ? 10 : 0;
       const accept = (el.getAttribute('accept') || '').toLowerCase();
-      return !accept || accept.includes('image') || accept.includes('*');
-    }) || fileInputs[0];
+      if (preferNonImageOnly) {
+        const general = (!accept || accept.includes('*') || accept.includes('pdf') || !accept.startsWith('image/')) ? 5 : 0;
+        return inScope + general;
+      }
+      const imgOk = (!accept || accept.includes('image') || accept.includes('*')) ? 5 : 0;
+      return inScope + imgOk;
+    };
+    return ordered.sort((a, b) => score(b) - score(a));
+  }
+
+  function injectIntoFileInput(targetInput, files) {
+    // 先清空 value 並重置 React 的 _valueTracker，避免沿用分頁重傳同名檔案時被框架判定為未變更而略過
+    try {
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (valueSetter) valueSetter.call(targetInput, '');
+      else targetInput.value = '';
+      targetInput._valueTracker?.setValue?.('__resonance_reset_' + Date.now());
+    } catch {}
+    const dt = new DataTransfer();
+    for (const file of files) dt.items.add(file);
+    try {
+      const filesSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
+      if (filesSetter) filesSetter.call(targetInput, dt.files);
+      else targetInput.files = dt.files;
+      targetInput.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+      targetInput.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async function attachImages(input, images) {
@@ -972,63 +1027,75 @@ export async function runPageAction(m) {
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 600));
 
-    // 方式 2：若尚未出現預覽，改找頁面上的 <input type="file"> 注入檔案
+    // 方式 2：若尚未出現預覽，依序嘗試頁面上的 <input type="file"> 注入圖片
     if (countAttachmentPreviews(input) <= beforeCount) {
-      const targetInput = findFileInput(input, false);
-      if (targetInput) {
-        const dt2 = new DataTransfer();
-        for (const file of files) dt2.items.add(file);
-        try {
-          targetInput.files = dt2.files;
-          targetInput.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
-          targetInput.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
-        } catch {}
+      for (const targetInput of findFileInputs(input, false)) {
+        if (!injectIntoFileInput(targetInput, files)) continue;
+        await new Promise(resolve => setTimeout(resolve, 700));
+        if (countAttachmentPreviews(input) > beforeCount) break;
       }
     }
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    await new Promise(resolve => setTimeout(resolve, 800));
   }
 
   async function attachFiles(input, rawFiles) {
-    if (!Array.isArray(rawFiles) || !rawFiles.length) return;
+    if (!Array.isArray(rawFiles) || !rawFiles.length) return {uploaded: true, method: 'none'};
     const files = rawFiles.map(dataUrlToFile);
     const beforeCount = countAttachmentPreviews(input);
-    let injected = false;
+    const candidates = findFileInputs(input, true);
+    let method = 'none';
+    let afterCount = beforeCount;
 
-    // 方式 1（一般文件首選）：直接注入頁面上可用的 <input type="file">
-    const targetInput = findFileInput(input, true);
-    if (targetInput) {
-      const dt = new DataTransfer();
-      for (const file of files) dt.items.add(file);
-      try {
-        targetInput.files = dt.files;
-        targetInput.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
-        targetInput.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
-        injected = true;
-      } catch {}
-      await new Promise(resolve => setTimeout(resolve, 800));
+    // 方式 1（一般文件首選）：依序嘗試輸入區附近可用的 <input type="file">（注入前會強制清空 value）
+    for (const targetInput of candidates) {
+      if (!injectIntoFileInput(targetInput, files)) continue;
+      method = 'file-input';
+      await new Promise(resolve => setTimeout(resolve, 900));
+      afterCount = countAttachmentPreviews(input);
+      if (afterCount > beforeCount) break;
     }
 
-    // 方式 2（備援）：若找不到 input 或尚未看到預覽，改模擬拖放與貼上
-    if (!injected || countAttachmentPreviews(input) <= beforeCount) {
-      const dropTarget = input.closest?.('form, main') || input;
-      const dtDrop = new DataTransfer();
-      for (const file of files) dtDrop.items.add(file);
-      try {
-        dropTarget.dispatchEvent(new DragEvent('dragenter', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
-        dropTarget.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
-        dropTarget.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
-      } catch {}
-      await new Promise(resolve => setTimeout(resolve, 500));
-      if (countAttachmentPreviews(input) <= beforeCount) {
-        input.focus();
-        const dtPaste = new DataTransfer();
-        for (const file of files) dtPaste.items.add(file);
+    // 方式 2（備援）：若找不到 input 或尚未看到新預覽，改模擬拖放到輸入區與輸入框
+    if (afterCount <= beforeCount) {
+      const dropTargets = [composerAttachmentScope(input), input].filter((el, idx, arr) => el && arr.indexOf(el) === idx);
+      for (const dropTarget of dropTargets) {
+        const dtDrop = new DataTransfer();
+        for (const file of files) dtDrop.items.add(file);
         try {
-          input.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dtPaste}));
+          dropTarget.dispatchEvent(new DragEvent('dragenter', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
+          dropTarget.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
+          dropTarget.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
+          method = 'drop';
         } catch {}
+        await new Promise(resolve => setTimeout(resolve, 700));
+        afterCount = countAttachmentPreviews(input);
+        if (afterCount > beforeCount) break;
       }
     }
-    await new Promise(resolve => setTimeout(resolve, 1200));
+
+    // 方式 3（備援）：模擬剪貼簿貼上
+    if (afterCount <= beforeCount) {
+      input.focus();
+      const dtPaste = new DataTransfer();
+      for (const file of files) dtPaste.items.add(file);
+      try {
+        input.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dtPaste}));
+        method = 'paste';
+      } catch {}
+      await new Promise(resolve => setTimeout(resolve, 700));
+      afterCount = countAttachmentPreviews(input);
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 900));
+    afterCount = countAttachmentPreviews(input);
+    return {
+      uploaded: afterCount > beforeCount,
+      method,
+      inputCount: candidates.length,
+      previewBefore: beforeCount,
+      previewAfter: afterCount,
+      files: files.map(f => ({name: f.name, size: f.size}))
+    };
   }
 
   async function send(m) {
@@ -1036,15 +1103,22 @@ export async function runPageAction(m) {
     let input = composer().element;
     const hasImages = Array.isArray(m.images) && m.images.length > 0;
     const hasFiles = Array.isArray(m.files) && m.files.length > 0;
+    let attachInfo = null;
     if (hasFiles) {
-      await attachFiles(input, m.files);
+      attachInfo = await attachFiles(input, m.files);
       input = composer().element || input;
     }
     if (hasImages) {
       await attachImages(input, m.images);
       input = composer().element || input;
     }
-    const insertMethod = insertPrompt(input, m.prompt, m.job);
+    // 若網頁未偵測到新的檔案預覽，且前端有提供純文字檔最新版備援內容，自動併入提示詞確保 AI 讀到最新版
+    let effectivePrompt = m.prompt;
+    if (hasFiles && attachInfo && !attachInfo.uploaded && typeof m.fileFallbackText === 'string' && m.fileFallbackText.trim()) {
+      effectivePrompt = m.prompt + '\n\n' + m.fileFallbackText.trim();
+      attachInfo.usedTextFallback = true;
+    }
+    const insertMethod = insertPrompt(input, effectivePrompt, m.job);
     if (!insertMethod) {
       throw Error('無法填入提示詞，請手動接管');
     }
@@ -1052,7 +1126,7 @@ export async function runPageAction(m) {
     let sawEmpty = false;
     let sawButton = false;
     let repairedOnce = false;
-    const expected = normal(m.prompt);
+    const expected = normal(effectivePrompt);
     const maxLoops = hasFiles ? 150 : hasImages ? 90 : 40;
     for (let i = 0; i < maxLoops; i++) {
       await new Promise(resolve => setTimeout(resolve, 150));
@@ -1065,16 +1139,16 @@ export async function runPageAction(m) {
       sawInput = true;
       const actual = normal(inputText(currentInput));
       if (!actual) { sawEmpty = true; continue; }
-      if (!textMatchesPrompt(actual, expected, m.job, m.prompt)) {
+      if (!textMatchesPrompt(actual, expected, m.job, effectivePrompt)) {
         // 若編輯器在第一個 tick 非同步改寫內容，自動改換方式重填一次
         if (!repairedOnce && currentInput.tagName !== 'TEXTAREA') {
           repairedOnce = true;
           clearInput(currentInput);
-          if (insertMethod !== 'paste') insertViaPaste(currentInput, m.prompt);
-          else insertAsParagraphs(currentInput, m.prompt);
+          if (insertMethod !== 'paste') insertViaPaste(currentInput, effectivePrompt);
+          else insertAsParagraphs(currentInput, effectivePrompt);
           continue;
         }
-        const plainLen = normal(stripMarkdownSyntax(m.prompt)).length;
+        const plainLen = normal(stripMarkdownSyntax(effectivePrompt)).length;
         const innerLen = normal(currentInput.innerText || '').length;
         const rawLen = normal(editableRawText(currentInput)).length;
         throw Error('[INPUT_TEXT_CHANGED] 填入後內容核對不符（預期 ' + expected.length + '/純文 ' + plainLen + '，實際 inner=' + innerLen + '/raw=' + rawLen + '，方法:' + insertMethod + '，子節點:' + (currentInput.children?.length || 0) + '，含識別碼:' + (m.job ? actual.includes(m.job) : true) + '，頭段：「' + actual.slice(0, 22) + '」，尾段：「' + actual.slice(-18) + '」）');
@@ -1084,7 +1158,8 @@ export async function runPageAction(m) {
       sawButton = Boolean(button);
       if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !first(config.stop)) {
         button.click();
-        return confirmSubmitted(m);
+        const submitted = await confirmSubmitted(m);
+        return attachInfo ? {...submitted, diagnostic: {attach: attachInfo}} : submitted;
       }
     }
     if (!sawInput) throw Error('[COMPOSER_MISSING] 填入後輸入框消失，已暫停送出');
@@ -1092,7 +1167,7 @@ export async function runPageAction(m) {
     if (sawButton || first(config.stop)) throw Error('[SEND_DISABLED] 送出按鈕尚未啟用，提示詞已留在輸入框');
 
     const liveInput = composer().element;
-    if (path() !== original || !liveInput || !textMatchesPrompt(normal(inputText(liveInput)), expected, m.job, m.prompt)) {
+    if (path() !== original || !liveInput || !textMatchesPrompt(normal(inputText(liveInput)), expected, m.job, effectivePrompt)) {
       throw Error('[INPUT_TEXT_CHANGED] 送出前內容再次改變，已暫停送出');
     }
     liveInput.focus();
@@ -1108,7 +1183,8 @@ export async function runPageAction(m) {
         bubbles: true, cancelable: true, composed: true
       }));
     }
-    return confirmSubmitted(m);
+    const submitted = await confirmSubmitted(m);
+    return attachInfo ? {...submitted, diagnostic: {attach: attachInfo}} : submitted;
   }
 
   function completed(answer, anchor) {

@@ -126,6 +126,7 @@ function sanitizeFiles(files) {
     return {
       name: typeof file.name === 'string' && file.name.trim() ? file.name.trim().slice(0, 120) : 'file-' + (index + 1),
       type: typeof file.type === 'string' && file.type.trim() ? file.type.trim().slice(0, 100) : 'application/octet-stream',
+      lastModified: Number(file.lastModified) > 0 ? Number(file.lastModified) : Date.now(),
       dataUrl: file.dataUrl
     };
   });
@@ -504,6 +505,7 @@ async function handle(m, sender) {
       }
       const images = sanitizeImages(m.images);
       const files = sanitizeFiles(m.files);
+      const fileFallbackText = typeof m.fileFallbackText === 'string' ? m.fileFallbackText.slice(0, 40000) : '';
       const existing = await get(jobKey);
       if (existing) {
         if (existing.tabId !== tab.id || existing.scope !== scope) throw Error('回合歸屬不符');
@@ -516,15 +518,16 @@ async function handle(m, sender) {
         state:'prepared',started:Date.now(),text:'',stableSince:0,lastState:'prepared'
       };
       await put(jobKey,job);
+      let sendRes = null;
       try {
         try {
-          await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files},expectedOrigin);
+          sendRes = await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files,fileFallbackText},expectedOrigin);
         } catch (firstError) {
           if (/無法填入提示詞|\[INPUT_VALUE_RESET\]/.test(firstError.message)) {
             await chrome.tabs.update(tab.id,{active:true});
             await chrome.windows.update(tab.windowId,{focused:true});
             await new Promise(resolve=>setTimeout(resolve,350));
-            await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files},expectedOrigin);
+            sendRes = await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files,fileFallbackText},expectedOrigin);
           } else {
             throw firstError;
           }
@@ -540,7 +543,7 @@ async function handle(m, sender) {
         await put(jobKey,job);
         throw error;
       }
-      return {state:job.state};
+      return sendRes?.diagnostic ? {state:job.state,diagnostic:sendRes.diagnostic} : {state:job.state};
     }
     if (m.action === 'poll') {
       const job = await get(jobKey);

@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.6.0', steps: localDiagnostics, connector: result.entries
+      website: '0.6.1', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -268,7 +268,7 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
     const id = uuid();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(Error('連接器未回應。確認已安裝 v0.6.0，並重新整理共鳴網站。'));
+      reject(Error('連接器未回應。確認已安裝 v0.6.1，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
     window.postMessage({
@@ -303,11 +303,11 @@ async function check() {
   try {
     const result = await rpc('hello', {}, 2500);
     connectorVersion = result.version || '';
-    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8', '0.5.9', '0.6.0'].includes(connectorVersion);
-    if (connection && connectorVersion !== '0.6.0') {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.6.0）';
+    connection = ['0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8', '0.5.9', '0.6.0', '0.6.1'].includes(connectorVersion);
+    if (connection && connectorVersion !== '0.6.1') {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.6.1）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.6.0';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.6.1';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -1147,6 +1147,33 @@ function formatMessagesWithinBudget(messages, budget = MAX_CONTEXT_CHARS, option
   return kept.join('\n\n');
 }
 
+function formatClockTime(ts) {
+  if (!ts) return '';
+  try {
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '';
+    return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+  } catch { return ''; }
+}
+
+function buildFileFallbackText(files) {
+  if (!Array.isArray(files) || !files.length) return '';
+  let remaining = 12000;
+  const blocks = [];
+  for (const f of files) {
+    if (!f?.textContent || remaining <= 200) continue;
+    const take = Math.min(6000, remaining);
+    const excerpt = f.textContent.slice(0, take);
+    remaining -= excerpt.length;
+    const stamp = formatClockTime(f.attachedAt || f.lastModified);
+    blocks.push(
+      '【最新附加檔案正文：' + f.name + (stamp ? ' · ' + stamp : '') + '】\n' +
+      excerpt + (f.textContent.length > take ? '\n…（內容已截斷以控管長度）' : '')
+    );
+  }
+  return blocks.join('\n\n');
+}
+
 function formatAttachmentsBlock(urls, imageCount, files, includeFileText = true) {
   const sections = [];
   if (Array.isArray(urls) && urls.length) {
@@ -1166,14 +1193,18 @@ function formatAttachmentsBlock(urls, imageCount, files, includeFileText = true)
   if (Array.isArray(files) && files.length) {
     let remaining = 8000;
     const items = files.map((f, idx) => {
-      const head = (idx + 1) + '. ' + f.name + (f.size ? '（' + formatBytes(f.size) + '）' : '');
+      const metaParts = [];
+      if (f.size) metaParts.push(formatBytes(f.size));
+      const stamp = formatClockTime(f.attachedAt || f.lastModified);
+      if (stamp) metaParts.push('更新於 ' + stamp);
+      const head = (idx + 1) + '. ' + f.name + (metaParts.length ? '（' + metaParts.join('，') + '）' : '');
       if (includeFileText && f.textContent && remaining > 200) {
         const take = Math.min(4000, remaining);
         const excerpt = f.textContent.slice(0, take);
         remaining -= excerpt.length;
-        return head + '\n【檔案內容】\n' + excerpt + (f.textContent.length > take ? '\n…（內容已截斷以控管長度）' : '');
+        return head + '\n【最新檔案內容（若先前有同名舊檔請以此版為準）】\n' + excerpt + (f.textContent.length > take ? '\n…（內容已截斷以控管長度）' : '');
       }
-      return head + '（請一併檢視此附加檔案內容）';
+      return head + '（本次最新上傳版本，若對話中先前有同名檔案請務必以此最新版為準）';
     });
     sections.push('附加檔案：\n' + items.join('\n\n'));
   }
@@ -1368,7 +1399,7 @@ async function runOfficialApiTurn(r, run, turn) {
 
   status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
   let result;
-  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8', '0.5.9', '0.6.0'].includes(connectorVersion)) {
+  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8', '0.5.9', '0.6.0', '0.6.1'].includes(connectorVersion)) {
     result = await rpc('apiChat', payload, 125000);
   } else {
     result = await callOfficialApiDirect(payload);
@@ -1547,7 +1578,9 @@ async function processRun() {
           sendPayload.images = run.images.filter(i => i.dataUrl).map(({name, type, dataUrl}) => ({name, type, dataUrl}));
         }
         if (uploadableFiles.length) {
-          sendPayload.files = uploadableFiles.map(({name, type, dataUrl}) => ({name, type, dataUrl}));
+          sendPayload.files = uploadableFiles.map(({name, type, lastModified, dataUrl}) => ({name, type, lastModified, dataUrl}));
+          const fallbackText = buildFileFallbackText(uploadableFiles);
+          if (fallbackText) sendPayload.fileFallbackText = fallbackText;
         }
         if (uploadableFiles.length || (sendPayload.images?.length)) {
           const parts = [];
@@ -1713,7 +1746,7 @@ async function addImageFiles(fileList) {
 function isTextLikeFile(file) {
   if (!file) return false;
   if (file.type && (file.type.startsWith('text/') || /json|xml|javascript|csv|yaml|x-sh/.test(file.type))) return true;
-  return /\.(?:txt|md|markdown|csv|tsv|json|xml|ya?ml|html?|css|scss|js|mjs|cjs|ts|tsx|jsx|py|java|c|cpp|h|hpp|cs|go|rs|rb|php|sql|sh|ps1|bat|log|ini|toml|env)$/i.test(file.name || '');
+  return /\.(?:txt|md|markdown|mdx|csv|tsv|json|xml|ya?ml|html?|css|scss|js|mjs|cjs|ts|tsx|jsx|vue|svelte|py|rpy|lua|java|kt|swift|c|cpp|h|hpp|cs|go|rs|rb|php|r|sql|sh|ps1|bat|log|ini|toml|env|srt|vtt|tex)$/i.test(file.name || '');
 }
 
 async function addAttachmentFiles(fileList) {
@@ -1723,7 +1756,9 @@ async function addAttachmentFiles(fileList) {
   const otherFiles = files.filter(f => !f.type || !f.type.startsWith('image/'));
   if (imgFiles.length) await addImageFiles(imgFiles);
   for (const file of otherFiles) {
-    if (draftFiles.length >= 4) {
+    const name = (file.name || ('file-' + (draftFiles.length + 1))).slice(0, 100);
+    const existingIdx = draftFiles.findIndex(f => f.name === name);
+    if (existingIdx < 0 && draftFiles.length >= 4) {
       status('單次最多附加 4 個檔案');
       break;
     }
@@ -1737,16 +1772,23 @@ async function addAttachmentFiles(fileList) {
       if (isTextLikeFile(file) && file.size <= 2 * 1024 * 1024) {
         try { textContent = (await file.text()).slice(0, 25000); } catch {}
       }
-      const name = (file.name || ('file-' + (draftFiles.length + 1))).slice(0, 100);
-      draftFiles.push({
+      const item = {
         id: uuid(),
         name,
         type: file.type || 'application/octet-stream',
         size: file.size || 0,
+        lastModified: file.lastModified || Date.now(),
+        attachedAt: Date.now(),
         dataUrl,
         textContent
-      });
-      status('已附加檔案：' + name + '（' + formatBytes(file.size) + '）');
+      };
+      if (existingIdx >= 0) {
+        draftFiles[existingIdx] = item;
+        status('已更新附加檔案：' + name + '（' + formatBytes(file.size) + '）');
+      } else {
+        draftFiles.push(item);
+        status('已附加檔案：' + name + '（' + formatBytes(file.size) + '）');
+      }
     } catch (error) {
       status('檔案讀取失敗：' + error.message);
     }
@@ -1784,7 +1826,7 @@ $('start').onclick = () => {
   if (r.flow === 'return' && r.participants.length > 1) queue.push({ai: r.participants[0], round: rounds + 1});
   const urlsSnapshot = draftUrls.map(({url, title, text, fetched}) => ({url, title, text, fetched}));
   const imagesSnapshot = draftImages.map(({name, type, dataUrl, thumbUrl}) => ({name, type, dataUrl, thumbUrl}));
-  const filesSnapshot = draftFiles.map(({name, type, size, dataUrl, textContent}) => ({name, type, size, dataUrl, textContent}));
+  const filesSnapshot = draftFiles.map(({name, type, size, lastModified, attachedAt, dataUrl, textContent}) => ({name, type, size, lastModified, attachedAt, dataUrl, textContent}));
   if (!r.sessionId) r.sessionId = uuid();
   const workspace = r.reuseChats ? r.sessionId : uuid();
   const userMsgIndex = r.messages.length;
