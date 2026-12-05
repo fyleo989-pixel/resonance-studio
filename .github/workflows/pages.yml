@@ -39,7 +39,8 @@ jobs:
                 name
               });
               if (data.artifacts.some(artifact => artifact.name === name && !artifact.expired)) {
-                core.info('Deployment artifact is available.');
+                core.info('Deployment artifact is available, waiting 5s for backend sync...');
+                await new Promise(resolve => setTimeout(resolve, 5000));
                 return;
               }
               await new Promise(resolve => setTimeout(resolve, 5000));
