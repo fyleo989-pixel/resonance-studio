@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.7.1', steps: localDiagnostics, connector: result.entries
+      website: '0.7.2', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -167,6 +167,38 @@ function sortedRooms() {
     return (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0);
   });
 }
+let roomMenuTargetId = null;
+function closeRoomMenu() {
+  roomMenuTargetId = null;
+  if ($('roomMenu')) $('roomMenu').hidden = true;
+}
+function renameRoomById(roomId) {
+  const target = data.rooms.find(x => x.id === roomId);
+  if (!target) return;
+  const next = typeof prompt === 'function' ? prompt('請輸入新的討論室名稱：', target.name) : null;
+  if (next === null) return;
+  const trimmed = next.trim();
+  if (!trimmed) return status('討論室名稱不可為空');
+  target.name = trimmed.slice(0, 60);
+  save();
+  render();
+  status('已將討論室重新命名為「' + target.name + '」');
+}
+function openRoomMenu(item, x, y) {
+  const menu = $('roomMenu');
+  if (!menu || !item) return;
+  roomMenuTargetId = item.id;
+  if ($('roomMenuPin')) $('roomMenuPin').textContent = item.pinned ? '📌 取消釘選' : '📌 釘選到最上方';
+  if ($('roomMenuDelete')) $('roomMenuDelete').disabled = data.rooms.length <= 1 || Boolean(data.run);
+  menu.hidden = false;
+  const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1200;
+  const vh = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 800;
+  const left = Math.max(8, Math.min(x, vw - 176));
+  const top = Math.max(8, Math.min(y, vh - 140));
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+}
+
 function validate(input) {
   if (!input || !Array.isArray(input.rooms) || !input.rooms.length || input.rooms.length > 500) {
     throw Error('備份格式不符');
@@ -725,21 +757,15 @@ function render() {
     const row = node('div', 'room-row' + (item.id === r.id ? ' active' : '') + (item.pinned ? ' pinned' : ''));
     const button = node('button', 'room-btn' + (item.id === r.id ? ' active' : ''), item.name);
     button.type = 'button';
-    button.title = item.name;
+    button.title = item.name + '（右鍵可釘選、改名或刪除）';
     button.disabled = !!run;
-    button.onclick = () => { data.active = item.id; save(); render(); };
-    const pinBtn = node('button', 'room-pin-btn', item.pinned ? '📌' : '📍');
-    pinBtn.type = 'button';
-    pinBtn.title = item.pinned ? '取消釘選此討論室' : '釘選此討論室到最上方';
-    pinBtn.onclick = e => {
-      e?.stopPropagation?.();
-      item.pinned = !item.pinned;
-      item.pinnedAt = item.pinned ? Date.now() : 0;
-      save();
-      render();
-      status(item.pinned ? '已釘選「' + item.name + '」到最上方' : '已取消釘選「' + item.name + '」');
+    button.onclick = () => { closeRoomMenu(); data.active = item.id; save(); render(); };
+    row.oncontextmenu = e => {
+      e?.preventDefault?.();
+      openRoomMenu(item, e?.clientX || 120, e?.clientY || 120);
     };
-    row.append(button, pinBtn);
+    row.append(button);
+    if (item.pinned) row.append(node('span', 'room-pin-mark', '📌'));
     $('rooms').append(row);
   }
   $('messages').replaceChildren();
@@ -2266,6 +2292,51 @@ $('import').onchange = async () => {
 if ($('imgModalClose')) $('imgModalClose').onclick = () => $('imgModal')?.close?.();
 if ($('imgModal')?.addEventListener) {
   $('imgModal').addEventListener('click', e => { if (e.target === $('imgModal')) $('imgModal')?.close?.(); });
+}
+if ($('roomMenuPin')) {
+  $('roomMenuPin').onclick = () => {
+    const target = data.rooms.find(x => x.id === roomMenuTargetId);
+    closeRoomMenu();
+    if (!target) return;
+    target.pinned = !target.pinned;
+    target.pinnedAt = target.pinned ? Date.now() : 0;
+    save();
+    render();
+    status(target.pinned ? '已釘選「' + target.name + '」到最上方' : '已取消釘選「' + target.name + '」');
+  };
+}
+if ($('roomMenuRename')) {
+  $('roomMenuRename').onclick = () => {
+    const id = roomMenuTargetId;
+    closeRoomMenu();
+    renameRoomById(id);
+  };
+}
+if ($('roomMenuDelete')) {
+  $('roomMenuDelete').onclick = () => {
+    const id = roomMenuTargetId;
+    closeRoomMenu();
+    if (data.rooms.length <= 1 || data.run) return;
+    const target = data.rooms.find(x => x.id === id);
+    if (!target) return;
+    if (!confirm('確定要刪除討論室「' + target.name + '」嗎？')) return;
+    data.rooms = data.rooms.filter(x => x.id !== id);
+    if (data.active === id) data.active = sortedRooms()[0].id;
+    save();
+    render();
+    status('已刪除討論室「' + target.name + '」');
+  };
+}
+if ($('roomName')?.addEventListener) {
+  $('roomName').title = '雙擊可快速重新命名討論室';
+  $('roomName').addEventListener('dblclick', () => renameRoomById(data.active));
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('click', e => {
+    const menu = $('roomMenu');
+    if (menu && !menu.hidden && !menu.contains?.(e.target)) closeRoomMenu();
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRoomMenu(); });
 }
 render();
 if (data.run) {

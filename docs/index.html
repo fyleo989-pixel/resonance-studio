@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.7.1">
+<link rel="stylesheet" href="style.css?v=0.7.2">
 </head>
 <body>
 <div class="layout">
@@ -18,9 +18,9 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.7.0" download>下載 Edge 連接器 v0.7.0</a>
+<a href="connector.zip?v=0.7.2" download>下載 Edge 連接器 v0.7.2</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.7.1</small>
+<small>共鳴 Web · v0.7.2</small>
 </div>
 </aside>
 <main>
@@ -127,6 +127,11 @@
 <img id="imgModalPreview" alt="放大預覽">
 </div>
 </dialog>
-<script src="app.js?v=0.7.1"></script>
+<div id="roomMenu" class="room-menu" role="menu" hidden>
+<button id="roomMenuPin" class="room-menu-item" type="button" role="menuitem">📌 釘選到最上方</button>
+<button id="roomMenuRename" class="room-menu-item" type="button" role="menuitem">✏️ 重新命名</button>
+<button id="roomMenuDelete" class="room-menu-item danger" type="button" role="menuitem">🗑️ 刪除討論室</button>
+</div>
+<script src="app.js?v=0.7.2"></script>
 </body>
 </html>
