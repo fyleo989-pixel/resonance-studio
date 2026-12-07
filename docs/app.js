@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.7.0', steps: localDiagnostics, connector: result.entries
+      website: '0.7.1', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -140,6 +140,7 @@ function computeAggregateMode(r) {
 }
 
 function fresh() {
+  const now = Date.now();
   return {
     id: uuid(), name: '新討論室', messages: [],
     order: [...providers], participants: [...providers],
@@ -147,14 +148,30 @@ function fresh() {
     flow: 'return', rounds: 1, mode: 'auto',
     replyLength: 'standard', reuseChats: true,
     sessionId: uuid(), aiState: {},
-    memory: '', decision: '', locked: false
+    memory: '', decision: '', locked: false,
+    pinned: false, pinnedAt: 0, createdAt: now, updatedAt: now
   };
+}
+function touchRoom(r) {
+  if (!r) return;
+  r.updatedAt = Date.now();
+}
+function sortedRooms() {
+  return [...data.rooms].sort((a, b) => {
+    const ap = a.pinned ? 1 : 0;
+    const bp = b.pinned ? 1 : 0;
+    if (ap !== bp) return bp - ap;
+    const at = Number(a.updatedAt) || Number(a.createdAt) || 0;
+    const bt = Number(b.updatedAt) || Number(b.createdAt) || 0;
+    if (at !== bt) return bt - at;
+    return (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0);
+  });
 }
 function validate(input) {
   if (!input || !Array.isArray(input.rooms) || !input.rooms.length || input.rooms.length > 500) {
     throw Error('備份格式不符');
   }
-  const rooms = input.rooms.map(r => {
+  const rooms = input.rooms.map((r, idx) => {
     if (typeof r.id !== 'string' || typeof r.name !== 'string' ||
         !Array.isArray(r.messages) || !Array.isArray(r.participants)) throw Error('討論室格式不符');
     if (r.messages.some(m => typeof m.text !== 'string' || typeof m.ai !== 'string')) throw Error('回答格式不符');
@@ -162,6 +179,9 @@ function validate(input) {
     const chosen = new Set(r.participants.filter(p => providers.includes(p)));
     const participants = order.filter(p => chosen.has(p));
     const aiModes = normalizeAiModes(r.aiModes, r.mode);
+    const fallbackTs = idx + 1;
+    const createdAt = Number.isFinite(Number(r.createdAt)) && Number(r.createdAt) > 0 ? Number(r.createdAt) : fallbackTs;
+    const updatedAt = Number.isFinite(Number(r.updatedAt)) && Number(r.updatedAt) > 0 ? Number(r.updatedAt) : createdAt;
     return {
       ...fresh(), ...r, order, participants, aiModes,
       flow: ['relay', 'return', 'independent'].includes(r.flow) ? r.flow : 'relay',
@@ -173,7 +193,11 @@ function validate(input) {
       aiState: normalizeAiState(r.aiState),
       memory: typeof r.memory === 'string' ? r.memory : '',
       decision: typeof r.decision === 'string' ? r.decision : '',
-      locked: !!r.locked
+      locked: !!r.locked,
+      pinned: !!r.pinned,
+      pinnedAt: Number.isFinite(Number(r.pinnedAt)) ? Number(r.pinnedAt) : 0,
+      createdAt,
+      updatedAt
     };
   });
   return {
@@ -683,11 +707,40 @@ function render() {
   document.body.classList.toggle('light', data.theme === 'light');
   $('roomName').textContent = r.name;
   $('rooms').replaceChildren();
-  for (const item of data.rooms) {
-    const button = node('button', item.id === r.id ? 'active' : '', item.name);
+  const orderedRooms = sortedRooms();
+  const hasPinned = orderedRooms.some(item => item.pinned);
+  const hasUnpinned = orderedRooms.some(item => !item.pinned);
+  let shownPinnedHeader = false;
+  let shownRecentHeader = false;
+  for (const item of orderedRooms) {
+    if (hasPinned && hasUnpinned) {
+      if (item.pinned && !shownPinnedHeader) {
+        $('rooms').append(node('div', 'room-group-label', '📌 已釘選'));
+        shownPinnedHeader = true;
+      } else if (!item.pinned && !shownRecentHeader) {
+        $('rooms').append(node('div', 'room-group-label', '最近討論'));
+        shownRecentHeader = true;
+      }
+    }
+    const row = node('div', 'room-row' + (item.id === r.id ? ' active' : '') + (item.pinned ? ' pinned' : ''));
+    const button = node('button', 'room-btn' + (item.id === r.id ? ' active' : ''), item.name);
+    button.type = 'button';
+    button.title = item.name;
     button.disabled = !!run;
     button.onclick = () => { data.active = item.id; save(); render(); };
-    $('rooms').append(button);
+    const pinBtn = node('button', 'room-pin-btn', item.pinned ? '📌' : '📍');
+    pinBtn.type = 'button';
+    pinBtn.title = item.pinned ? '取消釘選此討論室' : '釘選此討論室到最上方';
+    pinBtn.onclick = e => {
+      e?.stopPropagation?.();
+      item.pinned = !item.pinned;
+      item.pinnedAt = item.pinned ? Date.now() : 0;
+      save();
+      render();
+      status(item.pinned ? '已釘選「' + item.name + '」到最上方' : '已取消釘選「' + item.name + '」');
+    };
+    row.append(button, pinBtn);
+    $('rooms').append(row);
   }
   $('messages').replaceChildren();
   if (!r.messages.length) {
@@ -1593,6 +1646,7 @@ function collect(text, source, conversationUrl = '', rawImages = []) {
     };
     if (capturedImages.length) msg.images = capturedImages;
     r.messages.push(msg);
+    touchRoom(r);
   }
   // 將本次 AI 生成的圖片放入本場討論共享圖池，讓後續接話的其他 AI 都能自動看到圖片！
   if (capturedImages.length) {
@@ -1995,6 +2049,7 @@ $('start').onclick = () => {
     images: imagesSnapshot.map(({name, thumbUrl}) => ({name, thumbUrl}))
   });
   if (r.name === '新討論室') r.name = question.slice(0, 28);
+  touchRoom(r);
   $('question').value = '';
   draftUrls = [];
   draftImages = [];
@@ -2145,7 +2200,7 @@ if ($('copyDiagnostics')) {
 }
 $('newRoom').onclick = () => {
   const r = fresh();
-  data.rooms.push(r);
+  data.rooms.unshift(r);
   data.active = r.id;
   draftUrls = [];
   draftImages = [];

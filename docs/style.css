@@ -127,4 +127,17 @@
 .img-modal-actions{display:flex;gap:8px;align-items:center}
 #imgModalPreview{max-width:88vw;max-height:80vh;object-fit:contain;border-radius:8px;display:block;margin:auto;background:var(--bg)}
 
+/* v0.7.1：左側聊天室釘選與最新優先排序 */
+.room-group-label{font-size:10.5px;color:var(--muted);letter-spacing:.08em;padding:4px 6px 2px;user-select:none}
+.room-row{display:flex;align-items:center;gap:4px;border-radius:9px;padding-right:4px;transition:background .15s}
+.room-row:hover{background:color-mix(in srgb,var(--input) 55%,transparent)}
+.room-row.active{background:var(--input)}
+.room-row .room-btn{flex:1;min-width:0;padding:8px 8px 8px 10px;background:transparent;color:var(--muted);text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:9px}
+.room-row.active .room-btn,.room-row:hover .room-btn{color:inherit}
+.room-pin-btn{flex:none;width:26px;height:26px;padding:0;border-radius:7px;background:transparent;color:var(--muted);font-size:12px;display:inline-flex;align-items:center;justify-content:center;opacity:0;transition:opacity .15s,background .15s,color .15s}
+.room-row:hover .room-pin-btn,.room-row.pinned .room-pin-btn,.room-row.active .room-pin-btn{opacity:1}
+.room-pin-btn:hover{background:var(--panel);color:var(--accent)}
+.room-row.pinned .room-pin-btn{color:var(--accent)}
+@media(max-width:580px){.room-group-label{display:none}.room-row{flex:none;max-width:150px}.room-pin-btn{opacity:1;width:22px;height:22px}}
+
 
