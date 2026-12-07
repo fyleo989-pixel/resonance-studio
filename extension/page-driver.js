@@ -19,9 +19,9 @@ export async function runPageAction(m) {
         '[data-turn="user"]'
       ],
       answers: [
-        '[data-message-author-role="assistant"]',
         'article[data-turn="assistant"]',
-        '[data-turn="assistant"]'
+        '[data-turn="assistant"]',
+        '[data-message-author-role="assistant"]'
       ],
       send: [
         'button[data-testid="send-button"]',
@@ -569,9 +569,54 @@ export async function runPageAction(m) {
       .trim();
   }
 
+  function isDisclaimerText(str) {
+    const t = String(str || '').replace(/\s+/g, ' ').trim();
+    if (!t) return false;
+    // 單純只有頁尾免責聲明或系統提示（例如 ChatGPT / Gemini / Claude 頁尾字樣），絕不可當成 AI 回答
+    if (t.length <= 140 && /^(?:ChatGPT\s*(?:可能會出錯|可能会出错|can make mistakes)[\s\S]*|Gemini\s*(?:可能會顯示不準確|可能会显示不准确|can make mistakes)[\s\S]*|Claude\s*(?:可能會出錯|可能会出错|can make mistakes|is AI and can make mistakes)[\s\S]*|請查證重要資訊\.?|请核查重要信息\.?|Check important info\.?)$/i.test(t)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isFooterOrDisclaimer(el) {
+    if (!el) return true;
+    if (el.closest?.('footer, form, nav, header, aside')) return true;
+    const txt = (el.innerText || el.textContent || '').trim();
+    if (txt && isDisclaimerText(txt)) return true;
+    return false;
+  }
+
   function findAnswerContainer(answer) {
     if (!answer) return null;
-    return answer.closest?.('article, [data-turn="assistant"], [data-message-author-role="assistant"], model-response, .font-claude-response, [data-testid="assistant-message"]') || answer;
+    // 永遠先找最外層回合容器（ChatGPT 的 <article> 包含文字區與旁邊的圖片生成卡片；Gemini 的 <model-response> 包含正文與 generated-image）
+    return answer.closest?.('article, [data-testid^="conversation-turn"], model-response') ||
+      answer.closest?.('[data-turn="assistant"], [data-message-author-role="assistant"], .font-claude-response, [data-testid="assistant-message"]') ||
+      answer;
+  }
+
+  function isImageBlurredPreview(img) {
+    try {
+      const style = typeof getComputedStyle === 'function' ? getComputedStyle(img) : null;
+      if (!style) return false;
+      if (style.filter && /blur\s*\(\s*[1-9]/i.test(style.filter)) return true;
+      const op = parseFloat(style.opacity);
+      if (Number.isFinite(op) && op < 0.45) return true;
+    } catch {}
+    return false;
+  }
+
+  function isImageGeneratingInScope(scope, hasComplete) {
+    if (!scope || hasComplete) return false;
+    try {
+      if (queryIn(scope, '[aria-busy="true"]').some(visible)) return true;
+      const raw = (scope.innerText || scope.textContent || '').trim();
+      if (raw.length > 0 && raw.length <= 160 &&
+          /(?:正在建立圖片|正在生成圖片|正在製作圖片|正在繪製|圖片生成中|Creating image|Generating image|Getting started)/i.test(raw)) {
+        return true;
+      }
+    } catch {}
+    return false;
   }
 
   function isLikelyGeneratedImage(img) {
@@ -597,7 +642,7 @@ export async function runPageAction(m) {
 
   function collectAnswerMedia(answer) {
     const scope = findAnswerContainer(answer);
-    if (!scope) return {images: [], pendingCount: 0, signature: ''};
+    if (!scope || isFooterOrDisclaimer(scope)) return {images: [], pendingCount: 0, signature: ''};
     const seen = new Set();
     const images = [];
     let pendingCount = 0;
@@ -607,11 +652,16 @@ export async function runPageAction(m) {
     for (const img of imgNodes) {
       if (!isLikelyGeneratedImage(img)) continue;
       const src = img.currentSrc || img.getAttribute?.('src') || '';
-      if (!src || seen.has(src)) continue;
+      if (!src) continue;
       if (!img.complete || !(img.naturalWidth > 0)) {
         pendingCount++;
         continue;
       }
+      // 跳過 ChatGPT 生成圖底層的光暈模糊複本（filter: blur）或低透明度載入預覽
+      if (isImageBlurredPreview(img)) {
+        continue;
+      }
+      if (seen.has(src)) continue;
       seen.add(src);
       images.push({
         kind: 'img',
@@ -879,20 +929,24 @@ export async function runPageAction(m) {
     if (!scope || !anchor) return [];
     // 備援 1：找 anchor 之後的所有 article / turn 容器
     const turns = queryIn(scope, 'article, [data-testid*="turn"], [role="article"]')
-      .filter(el => visible(el) && !overlapsComposer(el, comp) && isAfter(anchor, el) && !hasJobInRoots(el, job));
+      .filter(el => visible(el) && !overlapsComposer(el, comp) && !isFooterOrDisclaimer(el) && isAfter(anchor, el) && !hasJobInRoots(el, job));
     if (turns.length) return turns;
     // 備援 2：找 anchor 之後的 markdown / prose 回答區塊
     const blocks = queryIn(scope, '.markdown, .prose, .standard-markdown, message-content')
-      .filter(el => visible(el) && !overlapsComposer(el, comp) && isAfter(anchor, el) && !hasJobInRoots(el, job));
+      .filter(el => visible(el) && !overlapsComposer(el, comp) && !isFooterOrDisclaimer(el) && isAfter(anchor, el) && !hasJobInRoots(el, job));
     if (blocks.length) return blocks;
-    // 備援 3：沿 anchor 往上找到有後續兄弟節點的回合外殼，取後續非空兄弟節點
+    // 備援 3：沿 anchor 往上找到有後續兄弟節點的回合外殼，取後續非空且非頁尾免責聲明的兄弟節點
     let cur = anchor;
     while (cur && cur !== scope && cur !== document.body) {
       const nextSiblings = [];
       let sib = cur.nextElementSibling;
       while (sib) {
-        if (visible(sib) && !overlapsComposer(sib, comp) && !hasJobInRoots(sib, job) && extractText(sib).length > 0) {
-          nextSiblings.push(sib);
+        if (visible(sib) && !overlapsComposer(sib, comp) && !isFooterOrDisclaimer(sib) && !hasJobInRoots(sib, job)) {
+          const sibText = extractText(sib);
+          const sibMedia = collectAnswerMedia(sib);
+          if ((sibText.length > 0 && !isDisclaimerText(sibText)) || sibMedia.images.length > 0 || sibMedia.pendingCount > 0) {
+            nextSiblings.push(sib);
+          }
         }
         sib = sib.nextElementSibling;
       }
@@ -1432,11 +1486,13 @@ export async function runPageAction(m) {
       answerMode = 'fallback';
     }
     const nonEmptyAnswers = followingAnswers.filter(el => {
-      if (extractText(el).length > 0) return true;
+      if (isFooterOrDisclaimer(el)) return false;
+      const t = extractText(el);
+      if (t.length > 0 && !isDisclaimerText(t)) return true;
       const md = collectAnswerMedia(el);
       return md.images.length > 0 || md.pendingCount > 0;
     });
-    const answer = nonEmptyAnswers.at(-1) || followingAnswers.at(-1);
+    const answer = nonEmptyAnswers.at(-1) || followingAnswers.filter(el => !isFooterOrDisclaimer(el)).at(-1);
     if (!answer) {
       if (first(config.stop)) {
         return {
@@ -1452,14 +1508,17 @@ export async function runPageAction(m) {
         diagnostic: {phase: 'no-answer', path: route || '/', anchorMode, userCount: users.length, answerCount: 0}
       };
     }
-    const text = extractText(answer);
+    const rawText = extractText(answer);
+    const text = isDisclaimerText(rawText) ? '' : rawText;
+    const answerScope = findAnswerContainer(answer);
     const media = collectAnswerMedia(answer);
-    if (isStreaming(answer) || media.pendingCount > 0) {
+    const hasComplete = completed(answerScope || answer, anchor);
+    if (isStreaming(answerScope || answer) || media.pendingCount > 0 || isImageGeneratingInScope(answerScope, hasComplete)) {
       return {
         state: 'generating',
         path: route,
         diagnostic: {
-          phase: media.pendingCount > 0 ? 'image-loading' : 'streaming',
+          phase: media.pendingCount > 0 ? 'image-loading' : (isImageGeneratingInScope(answerScope, hasComplete) ? 'image-generating' : 'streaming'),
           path: route || '/', anchorMode, answerMode,
           textLen: text.length,
           imageCount: media.images.length,
@@ -1475,7 +1534,6 @@ export async function runPageAction(m) {
         diagnostic: {phase: 'empty-answer', path: route || '/', anchorMode, answerMode, answerCount: followingAnswers.length}
       };
     }
-    const hasComplete = completed(answer, anchor);
     return {
       state: 'candidate',
       path: route,
