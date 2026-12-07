@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.7.3', steps: localDiagnostics, connector: result.entries
+      website: '0.7.4', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -382,10 +382,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.7.3') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.7.3 修復圖片讀回）';
+    if (connection && compareVersion(connectorVersion, '0.7.4') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.7.4 修復誤讀提示詞）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.7.3';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.7.4';
     }
     if (connection) refreshTabs(true);
   } catch {

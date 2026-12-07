@@ -21,7 +21,8 @@ export async function runPageAction(m) {
       answers: [
         'article[data-turn="assistant"]',
         '[data-turn="assistant"]',
-        '[data-message-author-role="assistant"]'
+        '[data-message-author-role="assistant"]',
+        'article[data-testid^="conversation-turn-"]'
       ],
       send: [
         'button[data-testid="send-button"]',
@@ -569,6 +570,36 @@ export async function runPageAction(m) {
       .trim();
   }
 
+  function isResonancePromptText(str) {
+    const t = String(str || '').trim();
+    if (!t) return false;
+    return /^(?:〔共鳴回合\s|接續我們在《共鳴》的同一個討論|你是《共鳴》的平等討論參與者|請以繁體中文獨立回答以下問題|接續我們的對話，請以繁體中文獨立回答)/.test(t) ||
+      t.includes('〔共鳴回合 ') ||
+      t.includes('自你上次發言後的新進展：');
+  }
+
+  function liftToUserTurn(anchor) {
+    if (!anchor) return null;
+    return anchor.closest?.('article, [data-testid^="conversation-turn"], [data-turn="user"], [data-message-author-role="user"], user-query, [data-testid="user-message"]') || anchor;
+  }
+
+  function isUserTurnNode(el, userTurn) {
+    if (!el) return true;
+    if (userTurn && (el === userTurn || containsCrossingShadow(userTurn, el) || containsCrossingShadow(el, userTurn))) {
+      return true;
+    }
+    if (el.matches?.('[data-turn="user"], [data-message-author-role="user"], user-query, [data-testid="user-message"]')) {
+      return true;
+    }
+    if (el.closest?.('[data-turn="user"], [data-message-author-role="user"], user-query, [data-testid="user-message"]')) {
+      return true;
+    }
+    if (queryIn(el, '[data-turn="user"], [data-message-author-role="user"], [data-testid="user-message"]').length > 0) {
+      return true;
+    }
+    return false;
+  }
+
   function isDisclaimerText(str) {
     const t = String(str || '').replace(/\s+/g, ' ').trim();
     if (!t) return false;
@@ -925,26 +956,31 @@ export async function runPageAction(m) {
 
   function findFallbackAnswersAfter(anchor, job) {
     const comp = composer().element;
-    const scope = [...document.querySelectorAll('main')].find(m => containsCrossingShadow(m, anchor)) || document.body;
-    if (!scope || !anchor) return [];
-    // 備援 1：找 anchor 之後的所有 article / turn 容器
+    const userTurn = liftToUserTurn(anchor);
+    const scope = [...document.querySelectorAll('main')].find(m => containsCrossingShadow(m, userTurn)) || document.body;
+    if (!scope || !userTurn) return [];
+    const validCandidate = el =>
+      visible(el) && !overlapsComposer(el, comp) && !isFooterOrDisclaimer(el) &&
+      !isUserTurnNode(el, userTurn) && isAfter(userTurn, el) && !hasJobInRoots(el, job);
+    // 備援 1：找 userTurn 之後的所有非使用者 article / turn 容器
     const turns = queryIn(scope, 'article, [data-testid*="turn"], [role="article"]')
-      .filter(el => visible(el) && !overlapsComposer(el, comp) && !isFooterOrDisclaimer(el) && isAfter(anchor, el) && !hasJobInRoots(el, job));
+      .filter(validCandidate);
     if (turns.length) return turns;
-    // 備援 2：找 anchor 之後的 markdown / prose 回答區塊
+    // 備援 2：找 userTurn 之後的 markdown / prose 回答區塊
     const blocks = queryIn(scope, '.markdown, .prose, .standard-markdown, message-content')
-      .filter(el => visible(el) && !overlapsComposer(el, comp) && !isFooterOrDisclaimer(el) && isAfter(anchor, el) && !hasJobInRoots(el, job));
+      .filter(validCandidate);
     if (blocks.length) return blocks;
-    // 備援 3：沿 anchor 往上找到有後續兄弟節點的回合外殼，取後續非空且非頁尾免責聲明的兄弟節點
-    let cur = anchor;
+    // 備援 3：只從完整 userTurn 往上找後續兄弟節點（絕不掃描使用者氣泡內的 <p> 兄弟節點！）
+    let cur = userTurn;
     while (cur && cur !== scope && cur !== document.body) {
       const nextSiblings = [];
       let sib = cur.nextElementSibling;
       while (sib) {
-        if (visible(sib) && !overlapsComposer(sib, comp) && !isFooterOrDisclaimer(sib) && !hasJobInRoots(sib, job)) {
+        if (validCandidate(sib)) {
           const sibText = extractText(sib);
           const sibMedia = collectAnswerMedia(sib);
-          if ((sibText.length > 0 && !isDisclaimerText(sibText)) || sibMedia.images.length > 0 || sibMedia.pendingCount > 0) {
+          if ((sibText.length > 0 && !isDisclaimerText(sibText) && !isResonancePromptText(sibText)) ||
+              sibMedia.images.length > 0 || sibMedia.pendingCount > 0) {
             nextSiblings.push(sib);
           }
         }
@@ -1479,20 +1515,23 @@ export async function runPageAction(m) {
         };
       }
     }
-    let followingAnswers = list(config.answers).filter(el => isAfter(anchor, el));
+    const userTurn = liftToUserTurn(anchor);
+    let followingAnswers = list(config.answers).filter(el =>
+      isAfter(userTurn, el) && !isUserTurnNode(el, userTurn) && !isFooterOrDisclaimer(el) && !hasJobInRoots(el, m.job)
+    );
     let answerMode = 'selector';
     if (!followingAnswers.length) {
-      followingAnswers = findFallbackAnswersAfter(anchor, m.job);
+      followingAnswers = findFallbackAnswersAfter(userTurn, m.job);
       answerMode = 'fallback';
     }
     const nonEmptyAnswers = followingAnswers.filter(el => {
-      if (isFooterOrDisclaimer(el)) return false;
+      if (isFooterOrDisclaimer(el) || isUserTurnNode(el, userTurn)) return false;
       const t = extractText(el);
-      if (t.length > 0 && !isDisclaimerText(t)) return true;
+      if (t.length > 0 && !isDisclaimerText(t) && !isResonancePromptText(t)) return true;
       const md = collectAnswerMedia(el);
       return md.images.length > 0 || md.pendingCount > 0;
     });
-    const answer = nonEmptyAnswers.at(-1) || followingAnswers.filter(el => !isFooterOrDisclaimer(el)).at(-1);
+    const answer = nonEmptyAnswers.at(-1) || followingAnswers.filter(el => !isFooterOrDisclaimer(el) && !isUserTurnNode(el, userTurn)).at(-1);
     if (!answer) {
       if (first(config.stop)) {
         return {
@@ -1509,10 +1548,10 @@ export async function runPageAction(m) {
       };
     }
     const rawText = extractText(answer);
-    const text = isDisclaimerText(rawText) ? '' : rawText;
+    const text = (isDisclaimerText(rawText) || isResonancePromptText(rawText)) ? '' : rawText;
     const answerScope = findAnswerContainer(answer);
     const media = collectAnswerMedia(answer);
-    const hasComplete = completed(answerScope || answer, anchor);
+    const hasComplete = completed(answerScope || answer, userTurn);
     if (isStreaming(answerScope || answer) || media.pendingCount > 0 || isImageGeneratingInScope(answerScope, hasComplete)) {
       return {
         state: 'generating',
@@ -1562,8 +1601,11 @@ export async function runPageAction(m) {
       anchor = findUserAnchorByJob(m.job);
     }
     if (!anchor) return {images: []};
-    let followingAnswers = list(config.answers).filter(el => isAfter(anchor, el));
-    if (!followingAnswers.length) followingAnswers = findFallbackAnswersAfter(anchor, m.job);
+    const userTurn = liftToUserTurn(anchor);
+    let followingAnswers = list(config.answers).filter(el =>
+      isAfter(userTurn, el) && !isUserTurnNode(el, userTurn) && !isFooterOrDisclaimer(el) && !hasJobInRoots(el, m.job)
+    );
+    if (!followingAnswers.length) followingAnswers = findFallbackAnswersAfter(userTurn, m.job);
     const withMedia = followingAnswers.filter(el => collectAnswerMedia(el).images.length > 0);
     const answer = withMedia.at(-1) || followingAnswers.at(-1);
     if (!answer) return {images: []};
