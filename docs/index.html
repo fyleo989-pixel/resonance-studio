@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.6.1">
+<link rel="stylesheet" href="style.css?v=0.7.0">
 </head>
 <body>
 <div class="layout">
@@ -18,9 +18,9 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.6.1" download>下載 Edge 連接器 v0.6.1</a>
+<a href="connector.zip?v=0.7.0" download>下載 Edge 連接器 v0.7.0</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.6.1</small>
+<small>共鳴 Web · v0.7.0</small>
 </div>
 </aside>
 <main>
@@ -115,6 +115,18 @@
 <a href="setup.html">安裝與使用說明</a>
 </aside>
 </div>
-<script src="app.js?v=0.6.1"></script>
+<dialog id="imgModal" class="img-modal">
+<div class="img-modal-inner">
+<div class="img-modal-bar">
+<span id="imgModalTitle">圖片檢視</span>
+<div class="img-modal-actions">
+<a id="imgModalDownload" class="secondary mini-btn" href="#" download>⬇ 下載圖片</a>
+<button id="imgModalClose" class="secondary mini-btn" type="button">關閉 ✕</button>
+</div>
+</div>
+<img id="imgModalPreview" alt="放大預覽">
+</div>
+</dialog>
+<script src="app.js?v=0.7.0"></script>
 </body>
 </html>

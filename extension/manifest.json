@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "共鳴 Web 連接器",
-  "version": "0.6.1",
-  "description": "將共鳴網站的回合、網頁內容與圖片送至 ChatGPT、Claude、Gemini，並收回回答。",
+  "version": "0.7.0",
+  "description": "將共鳴網站的回合、網頁內容與圖片送至 ChatGPT、Claude、Gemini，並收回回答與 AI 生成圖片。",
   "permissions": [
     "storage",
     "scripting",

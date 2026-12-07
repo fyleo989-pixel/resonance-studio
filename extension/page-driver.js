@@ -569,6 +569,194 @@ export async function runPageAction(m) {
       .trim();
   }
 
+  function findAnswerContainer(answer) {
+    if (!answer) return null;
+    return answer.closest?.('article, [data-turn="assistant"], [data-message-author-role="assistant"], model-response, .font-claude-response, [data-testid="assistant-message"]') || answer;
+  }
+
+  function isLikelyGeneratedImage(img) {
+    if (!img || !visible(img)) return false;
+    const src = img.currentSrc || img.getAttribute?.('src') || '';
+    if (!/^(?:https?:\/\/|blob:|data:image\/)/i.test(src)) return false;
+    // 排除微小頭像、按鈕圖示與網站 logo
+    const alt = (img.getAttribute?.('alt') || '').toLowerCase();
+    if (/(?:avatar|profile|icon|logo|favicon|emoji)/i.test(alt)) return false;
+    const rect = img.getBoundingClientRect?.() || {width: 0, height: 0};
+    const rw = rect.width || 0;
+    const rh = rect.height || 0;
+    const nw = img.naturalWidth || 0;
+    const nh = img.naturalHeight || 0;
+    // 若尚未載完（naturalWidth === 0），若容器已佔有大面積仍視為生成中圖片
+    if (img.complete && nw > 0 && nh > 0) {
+      if (nw < 120 && nh < 120) return false;
+      if (rw > 0 && rh > 0 && rw < 80 && rh < 80) return false;
+      return true;
+    }
+    return rw >= 120 && rh >= 120;
+  }
+
+  function collectAnswerMedia(answer) {
+    const scope = findAnswerContainer(answer);
+    if (!scope) return {images: [], pendingCount: 0, signature: ''};
+    const seen = new Set();
+    const images = [];
+    let pendingCount = 0;
+
+    // 1. 掃描整個回覆容器（含 .markdown 外的圖片卡片與 Shadow DOM）
+    const imgNodes = queryIn(scope, 'img');
+    for (const img of imgNodes) {
+      if (!isLikelyGeneratedImage(img)) continue;
+      const src = img.currentSrc || img.getAttribute?.('src') || '';
+      if (!src || seen.has(src)) continue;
+      if (!img.complete || !(img.naturalWidth > 0)) {
+        pendingCount++;
+        continue;
+      }
+      seen.add(src);
+      images.push({
+        kind: 'img',
+        node: img,
+        src,
+        alt: (img.getAttribute?.('alt') || '').trim().slice(0, 80),
+        w: img.naturalWidth || 0,
+        h: img.naturalHeight || 0
+      });
+    }
+
+    // 2. 掃描大尺寸 canvas（部分 AI 畫布輸出）
+    const canvasNodes = queryIn(scope, 'canvas');
+    for (const cv of canvasNodes) {
+      if (!visible(cv)) continue;
+      const rect = cv.getBoundingClientRect?.() || {width: 0, height: 0};
+      if ((cv.width || 0) >= 160 && (cv.height || 0) >= 160 && rect.width >= 120 && rect.height >= 120) {
+        const key = 'canvas:' + cv.width + 'x' + cv.height + ':' + images.length;
+        images.push({kind: 'canvas', node: cv, src: key, alt: 'AI 生成畫布', w: cv.width, h: cv.height});
+      }
+    }
+
+    // 最多取 4 張（依面積由大到小保留最高畫質的主生成圖）
+    const top = images
+      .sort((a, b) => (b.w * b.h) - (a.w * a.h))
+      .slice(0, 4);
+    const signature = top.map(i => i.src + '@' + i.w + 'x' + i.h).join('|');
+    return {images: top, pendingCount, signature};
+  }
+
+  async function blobToSizedDataUrls(blob, maxSide = 1440, thumbSide = 420) {
+    const drawToDataUrl = (source, sw, sh, limit, quality) => {
+      const ratio = Math.min(1, limit / Math.max(sw || 1, sh || 1));
+      const w = Math.max(1, Math.round(sw * ratio));
+      const h = Math.max(1, Math.round(sh * ratio));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(source, 0, 0, w, h);
+      let out = canvas.toDataURL('image/webp', quality);
+      if (!out.startsWith('data:image/webp')) out = canvas.toDataURL('image/jpeg', quality);
+      return out;
+    };
+    if (typeof createImageBitmap === 'function') {
+      const bmp = await createImageBitmap(blob);
+      try {
+        const dataUrl = drawToDataUrl(bmp, bmp.width, bmp.height, maxSide, 0.88);
+        const thumbUrl = drawToDataUrl(bmp, bmp.width, bmp.height, thumbSide, 0.78);
+        return {dataUrl, thumbUrl, type: dataUrl.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg'};
+      } finally {
+        bmp.close?.();
+      }
+    }
+    // 備援：FileReader 直接讀出
+    const raw = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(Error('讀取圖片失敗'));
+      reader.readAsDataURL(blob);
+    });
+    return {dataUrl: raw, thumbUrl: raw, type: blob.type || 'image/png'};
+  }
+
+  async function captureAnswerImages(answer) {
+    const media = collectAnswerMedia(answer);
+    const captured = [];
+    for (let idx = 0; idx < media.images.length; idx++) {
+      const item = media.images[idx];
+      const baseName = 'ai-image-' + (idx + 1) + '.webp';
+      if (item.kind === 'canvas') {
+        try {
+          const dataUrl = item.node.toDataURL('image/webp', 0.88);
+          captured.push({name: baseName, type: 'image/webp', dataUrl, thumbUrl: dataUrl, alt: item.alt});
+        } catch {}
+        continue;
+      }
+      // 策略 1：先嘗試直接由 DOM img 繪製（適用 data: / blob: / 同源圖）
+      let ok = false;
+      try {
+        const img = item.node;
+        const sw = img.naturalWidth || item.w;
+        const sh = img.naturalHeight || item.h;
+        const draw = (limit, q) => {
+          const ratio = Math.min(1, limit / Math.max(sw || 1, sh || 1));
+          const cv = document.createElement('canvas');
+          cv.width = Math.max(1, Math.round(sw * ratio));
+          cv.height = Math.max(1, Math.round(sh * ratio));
+          cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+          let u = cv.toDataURL('image/webp', q);
+          if (!u.startsWith('data:image/webp')) u = cv.toDataURL('image/jpeg', q);
+          return u;
+        };
+        const dataUrl = draw(1440, 0.88);
+        const thumbUrl = draw(420, 0.78);
+        if (dataUrl && dataUrl.length > 64) {
+          captured.push({
+            name: baseName,
+            type: dataUrl.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg',
+            dataUrl,
+            thumbUrl,
+            alt: item.alt,
+            sourceUrl: item.src
+          });
+          ok = true;
+        }
+      } catch {}
+      if (ok) continue;
+
+      // 策略 2：若跨域 tainted canvas，在頁內以含憑證 fetch 下載再轉 WebP
+      try {
+        const res = await fetch(item.src, {credentials: 'include'});
+        if (res.ok) {
+          const blob = await res.blob();
+          if (blob && blob.size > 0) {
+            const sized = await blobToSizedDataUrls(blob, 1440, 420);
+            if (sized.dataUrl && sized.dataUrl.length > 64) {
+              captured.push({
+                name: baseName,
+                type: sized.type,
+                dataUrl: sized.dataUrl,
+                thumbUrl: sized.thumbUrl,
+                alt: item.alt,
+                sourceUrl: item.src
+              });
+              ok = true;
+            }
+          }
+        }
+      } catch {}
+      if (ok) continue;
+
+      // 策略 3：頁內受 CORS/CSP 限制時，交由背景 Service Worker 抓取
+      if (/^https?:\/\//i.test(item.src)) {
+        captured.push({
+          name: baseName,
+          alt: item.alt,
+          sourceUrl: item.src,
+          needsWorkerFetch: true
+        });
+      }
+    }
+    return {images: captured};
+  }
+
   function extractText(el) {
     if (!el) return '';
     // 若容器內有專屬 markdown 回答區塊（例如 ChatGPT / Claude / Gemini 的正文區），優先轉為標準 Markdown 保留表格與格式
@@ -1243,7 +1431,11 @@ export async function runPageAction(m) {
       followingAnswers = findFallbackAnswersAfter(anchor, m.job);
       answerMode = 'fallback';
     }
-    const nonEmptyAnswers = followingAnswers.filter(el => extractText(el).length > 0);
+    const nonEmptyAnswers = followingAnswers.filter(el => {
+      if (extractText(el).length > 0) return true;
+      const md = collectAnswerMedia(el);
+      return md.images.length > 0 || md.pendingCount > 0;
+    });
     const answer = nonEmptyAnswers.at(-1) || followingAnswers.at(-1);
     if (!answer) {
       if (first(config.stop)) {
@@ -1261,14 +1453,21 @@ export async function runPageAction(m) {
       };
     }
     const text = extractText(answer);
-    if (isStreaming(answer)) {
+    const media = collectAnswerMedia(answer);
+    if (isStreaming(answer) || media.pendingCount > 0) {
       return {
         state: 'generating',
         path: route,
-        diagnostic: {phase: 'streaming', path: route || '/', anchorMode, answerMode, textLen: text.length}
+        diagnostic: {
+          phase: media.pendingCount > 0 ? 'image-loading' : 'streaming',
+          path: route || '/', anchorMode, answerMode,
+          textLen: text.length,
+          imageCount: media.images.length,
+          pendingImages: media.pendingCount
+        }
       };
     }
-    if (!text) {
+    if (!text && media.images.length === 0) {
       return {
         state: 'waiting',
         path: route,
@@ -1281,6 +1480,8 @@ export async function runPageAction(m) {
       state: 'candidate',
       path: route,
       text,
+      imageCount: media.images.length,
+      imageSignature: media.signature,
       completeSignal: hasComplete,
       reason: hasComplete ? undefined : 'completion-not-found',
       diagnostic: {
@@ -1289,10 +1490,26 @@ export async function runPageAction(m) {
         anchorMode,
         answerMode,
         textLen: text.length,
+        imageCount: media.images.length,
         answerCount: followingAnswers.length,
         preview: text.slice(0, 24)
       }
     };
+  }
+
+  async function captureImagesForJob(m) {
+    const users = list(config.user);
+    let anchor = users.at(-1);
+    if (!anchor || !hasJob(anchor, m.job)) {
+      anchor = findUserAnchorByJob(m.job);
+    }
+    if (!anchor) return {images: []};
+    let followingAnswers = list(config.answers).filter(el => isAfter(anchor, el));
+    if (!followingAnswers.length) followingAnswers = findFallbackAnswersAfter(anchor, m.job);
+    const withMedia = followingAnswers.filter(el => collectAnswerMedia(el).images.length > 0);
+    const answer = withMedia.at(-1) || followingAnswers.at(-1);
+    if (!answer) return {images: []};
+    return await captureAnswerImages(answer);
   }
 
   try {
@@ -1334,6 +1551,7 @@ export async function runPageAction(m) {
     }
     else if (m.action === 'send') result = await send(m);
     else if (m.action === 'poll') result = poll(m);
+    else if (m.action === 'captureImages') result = await captureImagesForJob(m);
     else if (m.action === 'recover') {
       const latest = list(config.user).at(-1);
       const matched = Boolean((latest && hasJob(latest, m.job)) || findUserAnchorByJob(m.job));

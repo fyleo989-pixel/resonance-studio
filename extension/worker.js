@@ -427,9 +427,24 @@ async function callOfficialApi(m) {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw Error('Gemini API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
       const parts = json?.candidates?.[0]?.content?.parts || [];
-      const text = parts.map(p => p?.text || '').filter(Boolean).join('\n').trim();
-      if (!text) throw Error('Gemini API 回傳內容為空');
-      return {state: 'complete', text, model};
+      const textParts = parts.map(p => p?.text || '').filter(Boolean);
+      const apiImages = [];
+      for (const p of parts) {
+        const inline = p?.inlineData || p?.inline_data;
+        const mime = inline?.mimeType || inline?.mime_type || '';
+        const b64 = inline?.data || '';
+        if (b64 && /^image\//i.test(mime)) {
+          const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+          apiImages.push({
+            name: 'gemini-image-' + (apiImages.length + 1) + '.' + ext,
+            type: mime,
+            dataUrl: 'data:' + mime + ';base64,' + b64
+          });
+        }
+      }
+      const text = textParts.join('\n').trim() || (apiImages.length ? '（已生成 ' + apiImages.length + ' 張圖片）' : '');
+      if (!text && !apiImages.length) throw Error('Gemini API 回傳內容為空');
+      return apiImages.length ? {state: 'complete', text, images: apiImages.slice(0, 4), model} : {state: 'complete', text, model};
     }
 
     throw Error('未知 AI 平台');
@@ -439,6 +454,102 @@ async function callOfficialApi(m) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function arrayBufferToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 8192) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(bin);
+}
+
+async function resizeBlobInWorker(blob, maxSide, quality) {
+  if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return null;
+  try {
+    const bmp = await createImageBitmap(blob);
+    try {
+      const ratio = Math.min(1, maxSide / Math.max(bmp.width || 1, bmp.height || 1));
+      const w = Math.max(1, Math.round(bmp.width * ratio));
+      const h = Math.max(1, Math.round(bmp.height * ratio));
+      const canvas = new OffscreenCanvas(w, h);
+      canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
+      let out = await canvas.convertToBlob({type: 'image/webp', quality}).catch(() => null);
+      if (!out) out = await canvas.convertToBlob({type: 'image/jpeg', quality}).catch(() => null);
+      if (!out) return null;
+      const b64 = await arrayBufferToBase64(await out.arrayBuffer());
+      return {type: out.type || 'image/webp', dataUrl: 'data:' + (out.type || 'image/webp') + ';base64,' + b64};
+    } finally {
+      bmp.close?.();
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function fetchImageAsDataUrl(url, fallbackName = 'ai-image.webp') {
+  if (!/^https?:\/\//i.test(url || '')) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    let res = await fetch(url, {credentials: 'include', signal: controller.signal}).catch(() => null);
+    if (!res || !res.ok) {
+      res = await fetch(url, {signal: controller.signal}).catch(() => null);
+    }
+    if (!res || !res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0 || blob.size > 20 * 1024 * 1024) return null;
+    const sized = await resizeBlobInWorker(blob, 1440, 0.88);
+    const thumb = await resizeBlobInWorker(blob, 420, 0.78);
+    if (sized) {
+      return {
+        name: fallbackName,
+        type: sized.type,
+        dataUrl: sized.dataUrl,
+        thumbUrl: thumb?.dataUrl || sized.dataUrl,
+        sourceUrl: url
+      };
+    }
+    const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/png';
+    const b64 = await arrayBufferToBase64(await blob.arrayBuffer());
+    const dataUrl = 'data:' + mime + ';base64,' + b64;
+    if (dataUrl.length > 4 * 1024 * 1024) return null;
+    return {name: fallbackName, type: mime, dataUrl, thumbUrl: dataUrl, sourceUrl: url};
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveCapturedImages(tabId, jobId, bound, expectedOrigin) {
+  let rawList = [];
+  try {
+    const cap = await message(tabId, {action: 'captureImages', job: jobId, bound}, expectedOrigin);
+    if (Array.isArray(cap?.images)) rawList = cap.images;
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (let i = 0; i < rawList.length && out.length < 4; i++) {
+    const item = rawList[i];
+    if (!item) continue;
+    if (item.dataUrl && /^data:image\/[a-z0-9.+-]+;base64,/i.test(item.dataUrl) && item.dataUrl.length <= 4 * 1024 * 1024) {
+      out.push({
+        name: item.name || ('ai-image-' + (out.length + 1) + '.webp'),
+        type: item.type || 'image/webp',
+        dataUrl: item.dataUrl,
+        thumbUrl: item.thumbUrl || item.dataUrl,
+        alt: item.alt || '',
+        sourceUrl: item.sourceUrl || ''
+      });
+    } else if (item.needsWorkerFetch && item.sourceUrl) {
+      const fetched = await fetchImageAsDataUrl(item.sourceUrl, item.name || ('ai-image-' + (out.length + 1) + '.webp'));
+      if (fetched) out.push({...fetched, alt: item.alt || ''});
+    }
+  }
+  return out;
 }
 
 async function handle(m, sender) {
@@ -548,25 +659,37 @@ async function handle(m, sender) {
     if (m.action === 'poll') {
       const job = await get(jobKey);
       if (!job || job.scope !== scope || job.tabId !== tab.id) throw Error('原回合連線已遺失，請手動貼回答案');
-      if (job.state === 'complete') return {state:'complete',text:job.text};
+      if (job.state === 'complete') return {state:'complete',text:job.text,images:job.images || undefined};
       const result = await message(tab.id,{action:'poll',job:m.job,bound:job.bound},expectedOrigin);
       if (result.path && !isProvisionalPath(result.path) && isProvisionalPath(job.bound)) {
         job.bound = result.path;
       }
       const now = Date.now();
-      if (result.text !== job.text || result.state !== 'candidate' || job.lastState !== 'candidate' || !job.stableSince) {
+      const imgSig = result.imageSignature || '';
+      const imgCount = Number(result.imageCount) || 0;
+      if (result.text !== job.text || imgSig !== (job.imageSignature || '') || result.state !== 'candidate' || job.lastState !== 'candidate' || !job.stableSince) {
         job.stableSince = now;
       }
       job.text = result.text || '';
+      job.imageSignature = imgSig;
+      job.imageCount = imgCount;
       job.lastState = result.state;
       const requiredStableMs = result.completeSignal ? 3000 : 8000;
       const stableMs = now - job.stableSince;
-      if (result.state === 'candidate' && job.text && stableMs >= requiredStableMs) {
+      if (result.state === 'candidate' && (job.text || imgCount > 0) && stableMs >= requiredStableMs) {
+        const capturedImages = imgCount > 0
+          ? await resolveCapturedImages(tab.id, m.job, job.bound, expectedOrigin)
+          : [];
+        const finalText = job.text || (capturedImages.length ? '（已生成 ' + capturedImages.length + ' 張圖片）' : '');
         job.state='complete';
+        job.text = finalText;
+        // storage.session 不存過大的完整 dataUrl 以免超限，只回傳給當次呼叫
         await put(jobKey,job);
         const boundPath = !isProvisionalPath(job.bound) ? job.bound : (!isProvisionalPath(result.path) ? result.path : '');
         const conversationUrl = boundPath ? expectedOrigin + boundPath : '';
-        return {state:'complete',text:job.text,conversationUrl,diagnostic:{...result.diagnostic,stableMs}};
+        const out = {state:'complete',text:finalText,conversationUrl,diagnostic:{...result.diagnostic,stableMs,capturedImages:capturedImages.length}};
+        if (capturedImages.length) out.images = capturedImages;
+        return out;
       }
       await put(jobKey,job);
       if (job.error && result.state === 'waiting') throw Error(job.error);

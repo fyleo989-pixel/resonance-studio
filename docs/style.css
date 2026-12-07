@@ -113,4 +113,18 @@
 .md-img-link{display:inline-block;margin:8px 0;max-width:100%}
 .md-img{display:block;max-width:100%;max-height:420px;border-radius:10px;border:1px solid var(--line);margin:6px 0;object-fit:contain;background:var(--bg)}
 
+/* v0.7.0：AI 生成圖片回傳卡片與放大燈箱 */
+.gen-img-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:10px;width:100%}
+.gen-img-card{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:11px;overflow:hidden;background:var(--bg)}
+.gen-img-preview{display:block;width:100%;max-height:320px;object-fit:contain;background:var(--bg);cursor:zoom-in}
+.gen-img-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;background:var(--input);border-top:1px solid var(--line);flex-wrap:wrap}
+.gen-img-name{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px}
+.gen-img-actions{display:flex;gap:5px;align-items:center}
+.img-modal{background:transparent;border:0;padding:0;max-width:94vw;max-height:94vh}
+.img-modal::backdrop{background:rgba(8,9,16,.78)}
+.img-modal-inner{background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:14px;padding:12px;display:grid;gap:10px}
+.img-modal-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px}
+.img-modal-actions{display:flex;gap:8px;align-items:center}
+#imgModalPreview{max-width:88vw;max-height:80vh;object-fit:contain;border-radius:8px;display:block;margin:auto;background:var(--bg)}
+
 

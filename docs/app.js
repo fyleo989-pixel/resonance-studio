@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.6.1', steps: localDiagnostics, connector: result.entries
+      website: '0.7.0', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -201,19 +201,30 @@ if (!data) {
 const room = () => data.rooms.find(r => r.id === data.active);
 function status(text) { $('status').textContent = text; }
 function save() {
-  // 寫入 localStorage 時不保存大型二進位檔案的 dataUrl，避免超過瀏覽器 5MB 儲存上限
-  const payload = data.run ? {
+  // 寫入 localStorage 時不保存大型二進位檔案與大圖原檔 dataUrl，保留輕量 thumbUrl 避免超過 5MB 儲存上限
+  const stripImages = list => Array.isArray(list)
+    ? list.map(({id, name, type, thumbUrl, fromAi, alt}) => ({id, name, type, thumbUrl, fromAi, alt}))
+    : undefined;
+  const roomsSafe = Array.isArray(data.rooms)
+    ? data.rooms.map(rm => ({
+        ...rm,
+        messages: Array.isArray(rm.messages)
+          ? rm.messages.map(m => (Array.isArray(m.images) && m.images.length) ? {...m, images: stripImages(m.images)} : m)
+          : []
+      }))
+    : data.rooms;
+  const payload = {
     ...data,
-    run: {
+    rooms: roomsSafe,
+    run: data.run ? {
       ...data.run,
       files: Array.isArray(data.run.files)
         ? data.run.files.map(({name, type, size, textContent}) => ({name, type, size, textContent}))
         : undefined,
-      images: Array.isArray(data.run.images)
-        ? data.run.images.map(({name, type, thumbUrl}) => ({name, type, thumbUrl}))
-        : undefined
-    }
-  } : data;
+      images: stripImages(data.run.images),
+      sharedImages: stripImages(data.run.sharedImages)
+    } : null
+  };
   try { localStorage.setItem(key, JSON.stringify(payload)); }
   catch { throw Error('瀏覽器儲存空間不足，請先匯出備份或減少附圖'); }
 }
@@ -742,12 +753,55 @@ function render() {
         const badge = node('span', 'msg-file', '📄 ' + f.name + (f.size ? '（' + formatBytes(f.size) + '）' : ''));
         attWrap.append(badge);
       }
-      for (const img of message.images || []) {
-        if (!img.thumbUrl) continue;
-        const thumb = node('img', 'msg-thumb');
-        thumb.src = img.thumbUrl;
-        thumb.alt = img.name || '附加圖片';
-        attWrap.append(thumb);
+      const imgList = (message.images || []).filter(img => img && (img.dataUrl || img.thumbUrl));
+      if (imgList.length) {
+        const isAiImg = message.ai !== '你';
+        if (isAiImg) {
+          const grid = node('div', 'gen-img-grid');
+          for (const img of imgList) {
+            const fullSrc = img.dataUrl || img.thumbUrl;
+            const previewSrc = img.thumbUrl || img.dataUrl;
+            const card = node('div', 'gen-img-card');
+            const preview = node('img', 'gen-img-preview');
+            preview.src = fullSrc;
+            preview.alt = img.alt || img.name || (message.ai + ' 生成圖片');
+            preview.onclick = () => openImageModal(fullSrc, img.name || (message.ai + '-image.webp'));
+            const bar = node('div', 'gen-img-bar');
+            const nameSpan = node('span', 'gen-img-name', img.alt || img.name || (message.ai + ' 生成圖'));
+            const actWrap = node('div', 'gen-img-actions');
+            const dlLink = node('a', 'mini-btn', '⬇ 下載');
+            dlLink.href = fullSrc;
+            dlLink.download = img.name || (message.ai + '-image.webp');
+            const reuseBtn = node('button', 'mini-btn', '📎 帶入下一輪');
+            reuseBtn.type = 'button';
+            reuseBtn.onclick = () => {
+              if (draftImages.length >= 4) return status('單次最多附加 4 張圖片');
+              draftImages.push({
+                name: img.name || (message.ai + '-image.webp'),
+                type: img.type || 'image/webp',
+                dataUrl: fullSrc,
+                thumbUrl: previewSrc
+              });
+              renderAttachments();
+              status('已將「' + (img.name || message.ai + ' 生成圖') + '」加入下一輪附圖');
+            };
+            actWrap.append(dlLink, reuseBtn);
+            bar.append(nameSpan, actWrap);
+            card.append(preview, bar);
+            grid.append(card);
+          }
+          attWrap.append(grid);
+        } else {
+          for (const img of imgList) {
+            const fullSrc = img.dataUrl || img.thumbUrl;
+            const thumb = node('img', 'msg-thumb');
+            thumb.src = img.thumbUrl || img.dataUrl;
+            thumb.alt = img.name || '附加圖片';
+            thumb.style.cursor = 'zoom-in';
+            thumb.onclick = () => openImageModal(fullSrc, img.name || '附加圖片');
+            attWrap.append(thumb);
+          }
+        }
       }
       body.append(attWrap);
     }
@@ -1174,6 +1228,56 @@ function buildFileFallbackText(files) {
   return blocks.join('\n\n');
 }
 
+function openImageModal(src, title = '圖片檢視') {
+  const dlg = $('imgModal');
+  if (!dlg || typeof dlg.showModal !== 'function') {
+    window.open?.(src, '_blank', 'noopener');
+    return;
+  }
+  $('imgModalTitle').textContent = title;
+  $('imgModalPreview').src = src;
+  const dl = $('imgModalDownload');
+  dl.href = src;
+  dl.download = title.includes('.') ? title : (title + '.webp');
+  dlg.showModal();
+}
+
+function getPendingImagesForAi(run, ai) {
+  if (!run) return [];
+  if (Array.isArray(run.sharedImages) && run.sharedImages.length) {
+    const sent = new Set(Array.isArray(run.sentImageIds?.[ai]) ? run.sentImageIds[ai] : []);
+    // 優先傳遞最新生成且此 AI 還沒看過的圖片（排除它自己剛畫的），單次最多 4 張
+    const pendingList = run.sharedImages.filter(img =>
+      img && img.dataUrl && img.fromAi !== ai && !sent.has(img.id)
+    );
+    return pendingList.slice(-4);
+  }
+  // 向下相容舊版 checkpoint
+  const shouldAttach = Array.isArray(run.images) && run.images.length > 0 && !run.imagesSent?.[ai];
+  return shouldAttach ? run.images.filter(i => i?.dataUrl).slice(0, 4) : [];
+}
+
+function markImagesSentToAi(run, ai, sentList) {
+  if (!run || !Array.isArray(sentList) || !sentList.length) return;
+  run.imagesSent = run.imagesSent || {};
+  run.imagesSent[ai] = true;
+  run.sentImageIds = run.sentImageIds || {};
+  const set = new Set(Array.isArray(run.sentImageIds[ai]) ? run.sentImageIds[ai] : []);
+  for (const img of sentList) {
+    if (img?.id) set.add(img.id);
+  }
+  run.sentImageIds[ai] = [...set];
+}
+
+function stripCapturedPrivateImageMarkdown(text, capturedImages) {
+  if (!text || !Array.isArray(capturedImages) || !capturedImages.length) return text || '';
+  // 若已成功抓回實圖，移除正文裡會因登入權限破圖的私密圖片 Markdown 連結
+  return text
+    .replace(/!\[[^\]]*\]\((?:https?:\/\/[^)]*(?:chatgpt\.com\/backend-api|oaiusercontent|googleusercontent|lh3\.google|blob:)[^)]*|blob:[^)]*)\)/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function formatAttachmentsBlock(urls, imageCount, files, includeFileText = true) {
   const sections = [];
   if (Array.isArray(urls) && urls.length) {
@@ -1225,14 +1329,22 @@ function promptFor(run, ai, round, options = {}) {
   const attachmentBlock = hasNewAttachmentForAi
     ? formatAttachmentsBlock(run.urls, Array.isArray(run.images) ? run.images.length : 0, run.files, includeFileText)
     : '';
+  const relayAiImgs = Array.isArray(options.relayImages)
+    ? options.relayImages.filter(i => i && i.fromAi && i.fromAi !== '你')
+    : [];
+  const relayImgNote = relayAiImgs.length
+    ? '\n\n【AI 生成圖片接力】本次隨訊附上由 ' +
+      [...new Set(relayAiImgs.map(i => i.fromAi))].join('、') +
+      ' 剛生成的 ' + relayAiImgs.length + ' 張圖片，請直接檢視圖片並評論、延續或提出修正建議。'
+    : '';
 
   if (run.flow === 'independent') {
     if (isContinued) {
       const bgUpdate = prevState.lastBackground !== bg ? '\n\n【專案背景／決策備註更新】\n' + bg : '';
       return '接續我們的對話，請以繁體中文獨立回答以下新問題。' + guide +
-        '\n\n新問題：' + run.question + attachmentBlock + bgUpdate;
+        '\n\n新問題：' + run.question + attachmentBlock + relayImgNote + bgUpdate;
     }
-    return '請以繁體中文獨立回答以下問題。' + guide + '\n\n問題：' + run.question + attachmentBlock + '\n\n' + bg;
+    return '請以繁體中文獨立回答以下問題。' + guide + '\n\n問題：' + run.question + attachmentBlock + relayImgNote + '\n\n' + bg;
   }
 
   const plainRelay = Boolean(options.plainRelay);
@@ -1242,7 +1354,7 @@ function promptFor(run, ai, round, options = {}) {
     const bgUpdate = prevState.lastBackground !== bg ? '\n\n【專案背景／決策備註已更新】\n' + bg : '';
     return '接續我們在《共鳴》的同一個討論，目前進入第 ' + round + ' 輪回應。' +
       '你原本的記憶仍保留在上方對話中，以下只提供你上次發言後的新進展。請以繁體中文回應並修正或補充你的判斷。' + guide +
-      attachmentBlock + bgUpdate +
+      attachmentBlock + relayImgNote + bgUpdate +
       '\n\n自你上次發言後的新進展：\n' + (deltaBlock || ('使用者：' + run.question));
   }
 
@@ -1250,7 +1362,7 @@ function promptFor(run, ai, round, options = {}) {
   const context = formatMessagesWithinBudget(priorMsgs, MAX_CONTEXT_CHARS, {plain: plainRelay});
   return '你是《共鳴》的平等討論參與者 ' + ai + '。請以繁體中文提出判斷，回應已有觀點與理由。' + guide +
     ' 目前為第 ' + round + ' 輪，最終決策由使用者做出。\n\n問題：' +
-    run.question + attachmentBlock + '\n\n' + bg + '\n\n討論紀錄：\n' + (context || '尚無其他意見');
+    run.question + attachmentBlock + relayImgNote + '\n\n' + bg + '\n\n討論紀錄：\n' + (context || '尚無其他意見');
 }
 
 function buildApiHistory(r, ai, run) {
@@ -1371,9 +1483,25 @@ async function callOfficialApiDirect(payload) {
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw Error('Gemini API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
-    const text = (json?.candidates?.[0]?.content?.parts || []).map(p => p?.text || '').filter(Boolean).join('\n').trim();
-    if (!text) throw Error('Gemini API 回傳內容為空');
-    return {state: 'complete', text, model};
+    const candParts = json?.candidates?.[0]?.content?.parts || [];
+    const apiImages = [];
+    for (const p of candParts) {
+      const inline = p?.inlineData || p?.inline_data;
+      const mime = inline?.mimeType || inline?.mime_type || '';
+      const b64 = inline?.data || '';
+      if (b64 && /^image\//i.test(mime)) {
+        const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+        apiImages.push({
+          name: 'gemini-image-' + (apiImages.length + 1) + '.' + ext,
+          type: mime,
+          dataUrl: 'data:' + mime + ';base64,' + b64
+        });
+      }
+    }
+    const text = candParts.map(p => p?.text || '').filter(Boolean).join('\n').trim() ||
+      (apiImages.length ? '（已生成 ' + apiImages.length + ' 張圖片）' : '');
+    if (!text && !apiImages.length) throw Error('Gemini API 回傳內容為空');
+    return apiImages.length ? {state: 'complete', text, images: apiImages.slice(0, 4), model} : {state: 'complete', text, model};
   }
   throw Error('不支援的 AI 平台');
 }
@@ -1389,25 +1517,22 @@ async function runOfficialApiTurn(r, run, turn) {
   const systemPrompt = '你是《共鳴》的平等討論參與者 ' + turn.ai + '。' + lengthGuidance(r.replyLength) +
     '\n' + backgroundText(r);
   const apiMessages = buildApiHistory(r, turn.ai, run);
-  // API 回合使用乾淨正文（不加 〔共鳴回合 UUID〕），並自動附上文字檔內容
-  const prompt = turn.prompt || promptFor(run, turn.ai, turn.round, {continued: false, includeFileText: true});
-  const shouldAttachImages = Array.isArray(run.images) && run.images.length > 0 && !run.imagesSent?.[turn.ai];
+  const pendingImages = getPendingImagesForAi(run, turn.ai);
+  // API 回合使用乾淨正文（不加 〔共鳴回合 UUID〕），並自動附上文字檔內容與最新 AI 生成圖
+  const prompt = turn.prompt || promptFor(run, turn.ai, turn.round, {continued: false, includeFileText: true, relayImages: pendingImages});
   const shouldAttachFiles = Array.isArray(run.files) && run.files.length > 0 && !run.filesSent?.[turn.ai];
-  const images = shouldAttachImages ? run.images.filter(i => i.dataUrl).map(({name, type, dataUrl}) => ({name, type, dataUrl})) : [];
+  const images = pendingImages.map(({name, type, dataUrl}) => ({name, type, dataUrl}));
   const files = shouldAttachFiles ? run.files.filter(f => f.dataUrl).map(({name, type, dataUrl}) => ({name, type, dataUrl})) : [];
   const payload = {ai: turn.ai, apiKey, model, prompt, systemPrompt, apiMessages, images, files};
 
-  status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）…');
+  status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）' + (images.length ? '（附 ' + images.length + ' 張圖）' : '') + '…');
   let result;
-  if (connection && ['0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5', '0.5.6', '0.5.7', '0.5.8', '0.5.9', '0.6.0', '0.6.1'].includes(connectorVersion)) {
+  if (connection && /^0\.[5-9]|^[1-9]/.test(connectorVersion || '')) {
     result = await rpc('apiChat', payload, 125000);
   } else {
     result = await callOfficialApiDirect(payload);
   }
-  if (shouldAttachImages) {
-    run.imagesSent = run.imagesSent || {};
-    run.imagesSent[turn.ai] = true;
-  }
+  if (pendingImages.length) markImagesSentToAi(run, turn.ai, pendingImages);
   if (shouldAttachFiles) {
     run.filesSent = run.filesSent || {};
     run.filesSent[turn.ai] = true;
@@ -1444,12 +1569,40 @@ function showManual(message) {
   $('manualHint').textContent = message;
   $('promptPreview').value = turn.prompt || '';
 }
-function collect(text, source, conversationUrl = '') {
+function collect(text, source, conversationUrl = '', rawImages = []) {
   const r = room(), run = data.run, turn = run.current;
+  const capturedImages = Array.isArray(rawImages)
+    ? rawImages
+        .filter(img => img && (img.dataUrl || img.thumbUrl))
+        .slice(0, 4)
+        .map((img, idx) => ({
+          id: img.id || uuid(),
+          name: img.name || (turn.ai.toLowerCase() + '-image-' + (idx + 1) + '.webp'),
+          type: img.type || 'image/webp',
+          dataUrl: img.dataUrl || img.thumbUrl,
+          thumbUrl: img.thumbUrl || img.dataUrl,
+          alt: img.alt || (turn.ai + ' 生成圖片 ' + (idx + 1)),
+          fromAi: turn.ai
+        }))
+    : [];
+  const cleanedText = stripCapturedPrivateImageMarkdown(text, capturedImages) ||
+    (capturedImages.length ? '（已生成 ' + capturedImages.length + ' 張圖片）' : text);
   if (!r.messages.some(m => m.job === turn.job)) {
-    r.messages.push({
-      ai: turn.ai, round: turn.round, text, source, job: turn.job, prompt: turn.prompt
-    });
+    const msg = {
+      ai: turn.ai, round: turn.round, text: cleanedText, source, job: turn.job, prompt: turn.prompt
+    };
+    if (capturedImages.length) msg.images = capturedImages;
+    r.messages.push(msg);
+  }
+  // 將本次 AI 生成的圖片放入本場討論共享圖池，讓後續接話的其他 AI 都能自動看到圖片！
+  if (capturedImages.length) {
+    run.sharedImages = Array.isArray(run.sharedImages) ? run.sharedImages : [];
+    for (const img of capturedImages) {
+      if (!run.sharedImages.some(x => x.id === img.id)) {
+        run.sharedImages.push(img);
+      }
+    }
+    markImagesSentToAi(run, turn.ai, capturedImages);
   }
   r.aiState = normalizeAiState(r.aiState);
   const prev = r.aiState[turn.ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: ''};
@@ -1516,8 +1669,9 @@ async function processRun() {
       if (turnMode === 'api') {
         const result = await runOfficialApiTurn(r, run, turn);
         if (!active()) break;
-        if (!result.text?.trim()) throw Error(turn.ai + ' 官方 API 回傳內容為空');
-        collect(result.text, '官方 API · ' + (result.model || defaultModels[turn.ai]));
+        const hasApiImages = Array.isArray(result.images) && result.images.length > 0;
+        if (!result.text?.trim() && !hasApiImages) throw Error(turn.ai + ' 官方 API 回傳內容為空');
+        collect(result.text || '', '官方 API · ' + (result.model || defaultModels[turn.ai]), '', result.images || []);
         continue;
       }
 
@@ -1563,19 +1717,19 @@ async function processRun() {
 
         const inExistingChat = Boolean(probedPath);
         const isContinued = Boolean(wantReuse && prevState && prevState.lastSyncedCount > 0 && inExistingChat);
-        const shouldAttachImages = Array.isArray(run.images) && run.images.length > 0 && !run.imagesSent?.[turn.ai];
+        const pendingImages = getPendingImagesForAi(run, turn.ai);
         const shouldAttachFiles = Array.isArray(run.files) && run.files.length > 0 && !run.filesSent?.[turn.ai];
         const uploadableFiles = shouldAttachFiles ? run.files.filter(f => f.dataUrl) : [];
         if (!turn.prompt) {
           // 網頁版轉傳自動將先前 AI 回覆轉為乾淨純文字（共鳴畫面仍保留圖文並茂與表格），避免富文本編輯器轉譯落差
           turn.prompt = '〔共鳴回合 ' + turn.job + '〕\n' +
-            promptFor(run, turn.ai, turn.round, {continued: isContinued, includeFileText: uploadableFiles.length === 0, plainRelay: true});
+            promptFor(run, turn.ai, turn.round, {continued: isContinued, includeFileText: uploadableFiles.length === 0, plainRelay: true, relayImages: pendingImages});
         }
         turn.stage = 'sending';
         save();
         const sendPayload = {ai: turn.ai, workspace: run.workspace, job: turn.job, prompt: turn.prompt};
-        if (shouldAttachImages) {
-          sendPayload.images = run.images.filter(i => i.dataUrl).map(({name, type, dataUrl}) => ({name, type, dataUrl}));
+        if (pendingImages.length) {
+          sendPayload.images = pendingImages.map(({name, type, dataUrl}) => ({name, type, dataUrl}));
         }
         if (uploadableFiles.length) {
           sendPayload.files = uploadableFiles.map(({name, type, lastModified, dataUrl}) => ({name, type, lastModified, dataUrl}));
@@ -1593,10 +1747,7 @@ async function processRun() {
         const timeoutMs = uploadableFiles.length ? 60000 : sendPayload.images?.length ? 45000 : 24000;
         const result = await rpc('send', sendPayload, timeoutMs);
         if (!active()) break;
-        if (shouldAttachImages) {
-          run.imagesSent = run.imagesSent || {};
-          run.imagesSent[turn.ai] = true;
-        }
+        if (pendingImages.length) markImagesSentToAi(run, turn.ai, pendingImages);
         if (shouldAttachFiles) {
           run.filesSent = run.filesSent || {};
           run.filesSent[turn.ai] = true;
@@ -1610,12 +1761,13 @@ async function processRun() {
         const result = await rpc('poll', {ai: turn.ai, workspace: run.workspace, job: turn.job});
         if (!active()) break;
         status(turn.ai + ' · ' + ({
-          generating: '正在生成回答', waiting: '等候回答與完成訊號',
+          generating: '正在生成回答／圖片', waiting: '等候回答與完成訊號',
           complete: '完整回答已讀回', sent: '已送出', prepared: '確認送出狀態'
         }[result.state] || '等待回答'));
         if (result.state === 'complete') {
-          if (!result.text?.trim()) throw Error('讀回內容為空，請手動確認');
-          collect(result.text, '自動讀回', result.conversationUrl || '');
+          const returnedImages = Array.isArray(result.images) ? result.images : [];
+          if (!result.text?.trim() && !returnedImages.length) throw Error('讀回內容為空，請手動確認');
+          collect(result.text || '', returnedImages.length ? ('自動讀回 · 含 ' + returnedImages.length + ' 張圖') : '自動讀回', result.conversationUrl || '', returnedImages);
           break;
         }
         if (result.reason) status(turn.ai + ' · ' + ({
@@ -1825,7 +1977,7 @@ $('start').onclick = () => {
   }
   if (r.flow === 'return' && r.participants.length > 1) queue.push({ai: r.participants[0], round: rounds + 1});
   const urlsSnapshot = draftUrls.map(({url, title, text, fetched}) => ({url, title, text, fetched}));
-  const imagesSnapshot = draftImages.map(({name, type, dataUrl, thumbUrl}) => ({name, type, dataUrl, thumbUrl}));
+  const imagesSnapshot = draftImages.map(({name, type, dataUrl, thumbUrl}) => ({id: uuid(), name, type, dataUrl, thumbUrl, fromAi: '你'}));
   const filesSnapshot = draftFiles.map(({name, type, size, lastModified, attachedAt, dataUrl, textContent}) => ({name, type, size, lastModified, attachedAt, dataUrl, textContent}));
   if (!r.sessionId) r.sessionId = uuid();
   const workspace = r.reuseChats ? r.sessionId : uuid();
@@ -1833,7 +1985,8 @@ $('start').onclick = () => {
   data.run = {
     roomId: r.id, workspace, question, flow: r.flow, mode: computeAggregateMode(r), queue, index: 0,
     initialCount: r.messages.length, userMsgIndex, history: r.messages.slice(-8), tabs: {}, current: null, paused: false,
-    urls: urlsSnapshot, images: imagesSnapshot, files: filesSnapshot, imagesSent: {}, filesSent: {}
+    urls: urlsSnapshot, images: imagesSnapshot, sharedImages: imagesSnapshot.map(i => ({...i})), files: filesSnapshot,
+    imagesSent: {}, sentImageIds: {}, filesSent: {}
   };
   r.messages.push({
     ai: '你', text: question,
@@ -2055,6 +2208,10 @@ $('import').onchange = async () => {
   } catch (error) { status('匯入失敗 · ' + error.message); }
   finally { $('import').value = ''; }
 };
+if ($('imgModalClose')) $('imgModalClose').onclick = () => $('imgModal')?.close?.();
+if ($('imgModal')?.addEventListener) {
+  $('imgModal').addEventListener('click', e => { if (e.target === $('imgModal')) $('imgModal')?.close?.(); });
+}
 render();
 if (data.run) {
   status('已恢復上次進度，可繼續讀回');
