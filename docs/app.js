@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.7.5', steps: localDiagnostics, connector: result.entries
+      website: '0.7.6', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -1783,13 +1783,20 @@ async function processRun() {
         if (!active()) break;
         run.tabs[turn.ai] = opened.tabId;
         r.aiState = normalizeAiState(r.aiState);
+        const curAiState = r.aiState[turn.ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: '', pinnedTabId: null, pinnedTabTitle: '', lastTabId: null};
+        const clearInvalidPin = Boolean(opened.skippedNonChatPath && curAiState.pinnedTabId && curAiState.pinnedTabId !== opened.tabId);
         r.aiState[turn.ai] = {
-          ...(r.aiState[turn.ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: '', pinnedTabId: null, pinnedTabTitle: '', lastTabId: null}),
+          ...curAiState,
+          ...(clearInvalidPin ? {pinnedTabId: null, pinnedTabTitle: ''} : {}),
           lastTabId: opened.tabId
         };
+        if (opened.skippedNonChatPath) {
+          status(turn.ai + '：原分頁為非聊天頁（' + opened.skippedNonChatPath + '），已自動改用聊天分頁…');
+        }
         save();
         let ready = false;
         let probedPath = '';
+        let nonChatHits = 0;
         for (let i = 0; i < 90 && active(); i++) {
           try {
             const probe = await rpc('probe', {ai: turn.ai, workspace: run.workspace});
@@ -1798,9 +1805,22 @@ async function processRun() {
               probedPath = probe.path || '';
               break;
             }
-            status(probe.ambiguous ? turn.ai + '：偵測到多個輸入框，已暫停填入' :
-              probe.busy ? turn.ai + '：目前仍在生成回答' : turn.ai + '：尚未辨識到聊天輸入框');
-          } catch (error) { status(turn.ai + '：' + error.message); }
+            if (probe.nonChatPage) {
+              nonChatHits++;
+              const badPath = probe.diagnostic?.path || '';
+              status(turn.ai + '：目前分頁為唯讀／非聊天頁（' + badPath + '），請切回一般聊天頁');
+              if (nonChatHits >= 3) {
+                throw Error(turn.ai + ' 目前停留在唯讀／非聊天頁（' + badPath + '），沒有輸入框。請切回一般聊天頁，或到右側「討論設定」改回自動管理分頁');
+              }
+            } else {
+              nonChatHits = 0;
+              status(probe.ambiguous ? turn.ai + '：偵測到多個輸入框，已暫停填入' :
+                probe.busy ? turn.ai + '：目前仍在生成回答' : turn.ai + '：尚未辨識到聊天輸入框');
+            }
+          } catch (error) {
+            if (/唯讀／非聊天頁/.test(error.message)) throw error;
+            status(turn.ai + '：' + error.message);
+          }
           await sleep(1000);
         }
         if (!active()) break;

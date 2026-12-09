@@ -1640,6 +1640,13 @@ export async function runPageAction(m) {
     if (m.action === 'prepare') result = prepare();
     else if (m.action === 'probe') {
       const found = composer();
+      const nonChatPatterns = {
+        'claude.ai': /^\/(?:artifact|artifacts|public|share|settings|login|auth|pricing|download|docs|recents|upgrade|logout|oauth)(?:\/|$)/i,
+        'chatgpt.com': /^\/(?:share|auth|pricing|admin|settings|codex|sora|library|apps)(?:\/|$)/i,
+        'gemini.google.com': /^(?:\/u\/\d+)?\/(?:share|faq|updates|extensions|settings|saved-info|gems\/view)(?:\/|$)/i
+      };
+      const rawPath = location.pathname || '/';
+      const nonChatPage = Boolean(!found.element && nonChatPatterns[host]?.test(rawPath));
       let diagnostic;
       if (!found.element) {
         const editables = query('textarea, [contenteditable], [role="textbox"]')
@@ -1653,9 +1660,10 @@ export async function runPageAction(m) {
             aria: (el.getAttribute?.('aria-label') || el.getAttribute?.('placeholder') || '').slice(0, 30) || undefined
           }));
         diagnostic = {
-          path: location.pathname || '/',
+          path: rawPath,
           title: (document.title || '').slice(0, 40),
           ambiguous: Boolean(found.ambiguous),
+          nonChatPage,
           selector: found.selector,
           shadowRoots: Math.max(0, getRoots(document).length - 1),
           editables
@@ -1667,6 +1675,7 @@ export async function runPageAction(m) {
         ready: Boolean(found.element),
         busy: Boolean(first(config.stop)),
         path: currentPath,
+        nonChatPage,
         editorSelector: found.selector,
         ambiguous: Boolean(found.ambiguous),
         diagnostic

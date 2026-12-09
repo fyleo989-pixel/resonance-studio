@@ -131,12 +131,25 @@ function sanitizeFiles(files) {
     };
   });
 }
+function isNonChatPath(ai, pathname) {
+  const p = (pathname || '/').toLowerCase();
+  if (ai === 'Claude') {
+    return /^\/(?:artifact|artifacts|public|share|settings|login|auth|pricing|download|docs|recents|upgrade|logout|oauth)(?:\/|$)/i.test(p);
+  }
+  if (ai === 'ChatGPT') {
+    return /^\/(?:share|auth|pricing|admin|settings|codex|sora|library|apps)(?:\/|$)/i.test(p);
+  }
+  if (ai === 'Gemini') {
+    return /^(?:\/u\/\d+)?\/(?:share|faq|updates|extensions|settings|saved-info|gems\/view)(?:\/|$)/i.test(p);
+  }
+  return false;
+}
 function safeResumeUrl(ai, resumeUrl) {
   if (!resumeUrl || typeof resumeUrl !== 'string') return null;
   try {
     const expectedOrigin = new URL(urls[ai]).origin;
     const parsed = new URL(resumeUrl);
-    if (parsed.origin === expectedOrigin && parsed.pathname && parsed.pathname !== '/') {
+    if (parsed.origin === expectedOrigin && parsed.pathname && parsed.pathname !== '/' && !isNonChatPath(ai, parsed.pathname)) {
       return parsed.href;
     }
   } catch {}
@@ -152,6 +165,7 @@ async function listAiTabs(senderWindowId) {
     try { parsed = new URL(addr); } catch { continue; }
     for (const [ai, base] of Object.entries(urls)) {
       if (parsed.origin === new URL(base).origin) {
+        if (isNonChatPath(ai, parsed.pathname)) break;
         grouped[ai].push({
           id: tab.id,
           windowId: tab.windowId,
@@ -181,20 +195,29 @@ function sameConversationUrl(tabUrl, targetUrl) {
 async function aiTab(key, ai, open, options = {}) {
   const {resumeUrl, resetTab, pinnedTabId, senderWindowId} = options;
   const expectedOrigin = new URL(urls[ai]).origin;
+  let skippedNonChatPath = '';
 
-  // 1. 優先使用使用者在設定裡指定的固定分頁
+  // 1. 優先使用使用者在設定裡指定的固定分頁（略過 /artifact 等非聊天頁面）
   if (!resetTab && Number.isInteger(pinnedTabId) && pinnedTabId > 0) {
     try {
       const pinned = await chrome.tabs.get(pinnedTabId);
       const addr = pinned.url || pinned.pendingUrl;
-      if (!addr || new URL(addr).origin === expectedOrigin) {
+      if (!addr) {
         await put(key, pinned.id);
         return {tab: pinned, reused: true};
+      }
+      const parsed = new URL(addr);
+      if (parsed.origin === expectedOrigin) {
+        if (!isNonChatPath(ai, parsed.pathname)) {
+          await put(key, pinned.id);
+          return {tab: pinned, reused: true};
+        }
+        skippedNonChatPath = parsed.pathname;
       }
     } catch {}
   }
 
-  // 2. 次優先：沿用 session 中已綁定的原分頁
+  // 2. 次優先：沿用 session 中已綁定的原分頁（若已離開或切到非聊天頁則略過／報錯）
   const saved = resetTab ? null : await get(key);
   if (saved) {
     let tab;
@@ -208,11 +231,22 @@ async function aiTab(key, ai, open, options = {}) {
     }
     if (tab) {
       const address = tab.url || tab.pendingUrl;
-      if (address && new URL(address).origin !== expectedOrigin) {
-        if (!open) {
-          throw Error('AI 分頁目前位於 '+new URL(address).origin+'，請回到 '+urls[ai]);
+      if (address) {
+        const parsed = new URL(address);
+        if (parsed.origin !== expectedOrigin) {
+          if (!open) {
+            throw Error('AI 分頁目前位於 '+parsed.origin+'，請回到 '+urls[ai]);
+          }
+          tab = null;
+        } else if (isNonChatPath(ai, parsed.pathname)) {
+          if (!open) {
+            throw Error(ai + ' 分頁目前停留在非聊天頁面（' + parsed.pathname + '），請切回原本的聊天分頁');
+          }
+          skippedNonChatPath = skippedNonChatPath || parsed.pathname;
+          tab = null;
+        } else {
+          return {tab, reused: true};
         }
-        tab = null;
       } else {
         return {tab, reused: true};
       }
@@ -228,7 +262,10 @@ async function aiTab(key, ai, open, options = {}) {
       const sameOriginTabs = all.filter(t => {
         const addr = t.url || t.pendingUrl;
         if (!addr) return false;
-        try { return new URL(addr).origin === expectedOrigin; } catch { return false; }
+        try {
+          const parsed = new URL(addr);
+          return parsed.origin === expectedOrigin && !isNonChatPath(ai, parsed.pathname);
+        } catch { return false; }
       });
       // 先找網址完全吻合原對話的分頁（同視窗優先）
       let matched = null;
@@ -238,7 +275,7 @@ async function aiTab(key, ai, open, options = {}) {
       }
       if (matched) {
         await put(key, matched.id);
-        return {tab: matched, reused: true};
+        return {tab: matched, reused: true, skippedNonChatPath};
       }
     } catch {}
   }
@@ -247,7 +284,7 @@ async function aiTab(key, ai, open, options = {}) {
   const targetUrl = validResume || urls[ai];
   const tab = await chrome.tabs.create({url:targetUrl,active:true,openerTabId:Number(key.split(':')[1])});
   await put(key,tab.id);
-  return {tab, reused: targetUrl !== urls[ai]};
+  return {tab, reused: targetUrl !== urls[ai], skippedNonChatPath};
 }
 async function message(tabId, payload, expectedOrigin) {
   try {
@@ -588,7 +625,7 @@ async function handle(m, sender) {
         });
       }
     }
-    const {tab, reused} = await aiTab(scope,m.ai,m.action === 'open',{
+    const {tab, reused, skippedNonChatPath} = await aiTab(scope,m.ai,m.action === 'open',{
       resumeUrl:m.resumeUrl,resetTab:m.resetTab,pinnedTabId:m.pinnedTabId,senderWindowId:sender.tab.windowId
     });
     if (m.action === 'open') {
@@ -600,7 +637,9 @@ async function handle(m, sender) {
         } catch {}
       }
       const address = tab.url || tab.pendingUrl || '';
-      return {tabId:tab.id, reused, url:address, title:tab.title || ''};
+      const out = {tabId:tab.id, reused, url:address, title:tab.title || ''};
+      if (skippedNonChatPath) out.skippedNonChatPath = skippedNonChatPath;
+      return out;
     }
     if (m.action === 'focus') {
       await chrome.tabs.update(tab.id,{active:true});
