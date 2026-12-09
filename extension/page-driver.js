@@ -1213,33 +1213,58 @@ export async function runPageAction(m) {
   }
 
   function composerAttachmentScope(input) {
-    // 僅鎖定輸入框所在的表單或輸入區容器，絕不掃描整個 main（避免把歷史訊息裡的舊附件算進預覽數）
-    const formOrFieldset = input?.closest?.('form, fieldset, rich-textarea, input-area-v2');
-    if (formOrFieldset) return formOrFieldset;
+    // 優先鎖定完整輸入區外殼（Gemini 的附件預覽位於 input-area-v2 / input-container，在 rich-textarea 外面！）
+    const outer = input?.closest?.('input-area-v2, input-container, .input-area-container, form, fieldset');
+    if (outer) return outer;
     let cur = input;
-    for (let i = 0; i < 4 && cur?.parentElement && cur.parentElement !== document.body && cur.parentElement.tagName !== 'MAIN'; i++) {
+    for (let i = 0; i < 6 && cur?.parentElement && cur.parentElement !== document.body && cur.parentElement.tagName !== 'MAIN'; i++) {
       cur = cur.parentElement;
     }
     return cur || document;
   }
 
-  function countAttachmentPreviews(input) {
+  function countAttachmentPreviews(input, expectedNames = []) {
     const scope = composerAttachmentScope(input);
     const selector = [
       'img[src^="blob:"]',
       'img[src^="data:"]',
       'file-preview',
       'uploader-file-preview',
+      'uploader-file-preview-container',
       '[data-testid*="attachment" i]',
       '[data-testid*="file" i]',
+      '[data-test-id*="file" i]',
       '[class*="attachment" i]',
       '[class*="file-chip" i]',
+      '[class*="file-preview" i]',
       'button[aria-label*="Remove" i]',
       'button[aria-label*="移除"]',
       'button[aria-label*="Delete" i]',
       'button[aria-label*="刪除"]'
     ].join(', ');
-    return queryIn(scope, selector).filter(el => visible(el) && el.tagName !== 'INPUT').length;
+    let count = queryIn(scope, selector).filter(el => visible(el) && el.tagName !== 'INPUT').length;
+    // 備援核對：若剛上傳的檔名已出現在輸入區內（不含編輯框本身文字），也算已成功附加，避免不同版型造成重複觸發
+    if (Array.isArray(expectedNames) && expectedNames.length) {
+      const scopeText = normal(scope.innerText || scope.textContent || '');
+      const editorText = normal(inputText(input));
+      for (const name of expectedNames) {
+        const cleanName = normal(name);
+        if (cleanName && scopeText.includes(cleanName) && !editorText.includes(cleanName)) {
+          count = Math.max(count, 1);
+        }
+      }
+    }
+    return count;
+  }
+
+  async function waitForAttachmentIncrease(input, beforeCount, expectedNames, maxMs = 1400) {
+    const deadline = Date.now() + maxMs;
+    while (Date.now() < deadline) {
+      const cur = countAttachmentPreviews(input, expectedNames);
+      if (cur > beforeCount) return cur;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    return countAttachmentPreviews(input, expectedNames);
   }
 
   function findFileInputs(input, preferNonImageOnly) {
@@ -1291,6 +1316,7 @@ export async function runPageAction(m) {
   async function attachImages(input, images) {
     if (!Array.isArray(images) || !images.length) return;
     const files = images.map(dataUrlToFile);
+    const names = files.map(f => f.name);
     const beforeCount = countAttachmentPreviews(input);
     const dt = new DataTransfer();
     for (const file of files) dt.items.add(file);
@@ -1303,22 +1329,23 @@ export async function runPageAction(m) {
       });
       input.dispatchEvent(pasteEvent);
     } catch {}
-    await new Promise(resolve => setTimeout(resolve, 600));
+    let afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1200);
 
     // 方式 2：若尚未出現預覽，依序嘗試頁面上的 <input type="file"> 注入圖片
-    if (countAttachmentPreviews(input) <= beforeCount) {
+    if (afterCount <= beforeCount) {
       for (const targetInput of findFileInputs(input, false)) {
         if (!injectIntoFileInput(targetInput, files)) continue;
-        await new Promise(resolve => setTimeout(resolve, 700));
-        if (countAttachmentPreviews(input) > beforeCount) break;
+        afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1200);
+        if (afterCount > beforeCount) break;
       }
     }
-    await new Promise(resolve => setTimeout(resolve, 800));
+    await new Promise(resolve => setTimeout(resolve, 600));
   }
 
   async function attachFiles(input, rawFiles) {
     if (!Array.isArray(rawFiles) || !rawFiles.length) return {uploaded: true, method: 'none'};
     const files = rawFiles.map(dataUrlToFile);
+    const names = files.map(f => f.name);
     const beforeCount = countAttachmentPreviews(input);
     const candidates = findFileInputs(input, true);
     let method = 'none';
@@ -1328,15 +1355,14 @@ export async function runPageAction(m) {
     for (const targetInput of candidates) {
       if (!injectIntoFileInput(targetInput, files)) continue;
       method = 'file-input';
-      await new Promise(resolve => setTimeout(resolve, 900));
-      afterCount = countAttachmentPreviews(input);
+      afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1400);
       if (afterCount > beforeCount) break;
     }
 
-    // 方式 2（備援）：若找不到 input 或尚未看到新預覽，改模擬拖放到輸入區與輸入框
+    // 方式 2（備援）：若找不到 input 或尚未看到新預覽，模擬拖放到輸入框（事件會自動冒泡至外層輸入區，不重複對父子容器各丟一次）
     if (afterCount <= beforeCount) {
-      const dropTargets = [composerAttachmentScope(input), input].filter((el, idx, arr) => el && arr.indexOf(el) === idx);
-      for (const dropTarget of dropTargets) {
+      const dropTarget = input || composerAttachmentScope(input);
+      if (dropTarget) {
         const dtDrop = new DataTransfer();
         for (const file of files) dtDrop.items.add(file);
         try {
@@ -1345,13 +1371,11 @@ export async function runPageAction(m) {
           dropTarget.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
           method = 'drop';
         } catch {}
-        await new Promise(resolve => setTimeout(resolve, 700));
-        afterCount = countAttachmentPreviews(input);
-        if (afterCount > beforeCount) break;
+        afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1400);
       }
     }
 
-    // 方式 3（備援）：模擬剪貼簿貼上
+    // 方式 3（備援）：前兩種皆未見預覽才模擬剪貼簿貼上
     if (afterCount <= beforeCount) {
       input.focus();
       const dtPaste = new DataTransfer();
@@ -1360,12 +1384,11 @@ export async function runPageAction(m) {
         input.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dtPaste}));
         method = 'paste';
       } catch {}
-      await new Promise(resolve => setTimeout(resolve, 700));
-      afterCount = countAttachmentPreviews(input);
+      afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1200);
     }
 
-    await new Promise(resolve => setTimeout(resolve, 900));
-    afterCount = countAttachmentPreviews(input);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    afterCount = countAttachmentPreviews(input, names);
     return {
       uploaded: afterCount > beforeCount,
       method,
