@@ -41,7 +41,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.7.6', steps: localDiagnostics, connector: result.entries
+      website: '0.7.7', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -810,10 +810,16 @@ function render() {
     if (message.round) subParts.push('第 ' + message.round + ' 輪');
     if (message.source) subParts.push(message.source);
     if (subParts.length) titleWrap.append(node('span', 'speaker-sub', subParts.join(' · ')));
+    const imgList = (message.images || []).filter(img => img && (img.dataUrl || img.thumbUrl));
+    const isAiImg = message.ai !== '你' && imgList.length > 0;
+    const displayText = message.ai === '你'
+      ? (message.text || '')
+      : stripCapturedPrivateImageMarkdown(message.text, imgList);
+
     const actions = node('div', 'meta-actions');
     const copyBody = node('button', 'mini-btn', '複製內容');
     copyBody.type = 'button';
-    copyBody.onclick = () => copyText(message.text, '已複製「' + message.ai + '」的內容');
+    copyBody.onclick = () => copyText(displayText || message.text, '已複製「' + message.ai + '」的內容');
     actions.append(copyBody);
     if (message.prompt) {
       const copyTurnPrompt = node('button', 'mini-btn', '複製提示詞');
@@ -823,14 +829,56 @@ function render() {
     }
     meta.append(titleWrap, actions);
     const body = node('div', message.ai === '你' ? 'body' : 'body md-body');
+
+    // 若是 AI 生成圖片，優先直接顯示在該則回覆最上方，不被文字擠到最底部
+    if (isAiImg) {
+      const grid = node('div', 'gen-img-grid gen-img-top' + (imgList.length === 1 ? ' single' : ''));
+      for (const img of imgList) {
+        const fullSrc = img.dataUrl || img.thumbUrl;
+        const previewSrc = img.thumbUrl || img.dataUrl;
+        const card = node('div', 'gen-img-card');
+        const preview = node('img', 'gen-img-preview');
+        preview.src = fullSrc;
+        preview.alt = img.alt || img.name || (message.ai + ' 生成圖片');
+        preview.onclick = () => openImageModal(fullSrc, img.name || (message.ai + '-image.webp'));
+        const bar = node('div', 'gen-img-bar');
+        const nameSpan = node('span', 'gen-img-name', img.alt || img.name || (message.ai + ' 生成圖'));
+        const actWrap = node('div', 'gen-img-actions');
+        const dlLink = node('a', 'mini-btn', '⬇ 下載');
+        dlLink.href = fullSrc;
+        dlLink.download = img.name || (message.ai + '-image.webp');
+        const reuseBtn = node('button', 'mini-btn', '📎 帶入下一輪');
+        reuseBtn.type = 'button';
+        reuseBtn.onclick = () => {
+          if (draftImages.length >= 4) return status('單次最多附加 4 張圖片');
+          draftImages.push({
+            name: img.name || (message.ai + '-image.webp'),
+            type: img.type || 'image/webp',
+            dataUrl: fullSrc,
+            thumbUrl: previewSrc
+          });
+          renderAttachments();
+          status('已將「' + (img.name || message.ai + ' 生成圖') + '」加入下一輪附圖');
+        };
+        actWrap.append(dlLink, reuseBtn);
+        bar.append(nameSpan, actWrap);
+        card.append(preview, bar);
+        grid.append(card);
+      }
+      body.append(grid);
+    }
+
     if (message.ai === '你') {
-      body.textContent = message.text;
+      body.textContent = displayText;
     } else {
-      renderMarkdown(body, message.text);
+      const isPlaceholderOnly = isAiImg && (!displayText || /^（已生成\s*\d+\s*張圖片）$/.test(displayText));
+      if (!isPlaceholderOnly && displayText) {
+        renderMarkdown(body, displayText);
+      }
     }
     if ((Array.isArray(message.urls) && message.urls.length) ||
         (Array.isArray(message.files) && message.files.length) ||
-        (Array.isArray(message.images) && message.images.length)) {
+        (!isAiImg && imgList.length)) {
       const attWrap = node('div', 'msg-attachments');
       for (const u of message.urls || []) {
         const link = node('a', 'msg-link', '🌐 ' + (u.title || u.url) + (u.fetched ? '（已擷取）' : ''));
@@ -843,54 +891,15 @@ function render() {
         const badge = node('span', 'msg-file', '📄 ' + f.name + (f.size ? '（' + formatBytes(f.size) + '）' : ''));
         attWrap.append(badge);
       }
-      const imgList = (message.images || []).filter(img => img && (img.dataUrl || img.thumbUrl));
-      if (imgList.length) {
-        const isAiImg = message.ai !== '你';
-        if (isAiImg) {
-          const grid = node('div', 'gen-img-grid');
-          for (const img of imgList) {
-            const fullSrc = img.dataUrl || img.thumbUrl;
-            const previewSrc = img.thumbUrl || img.dataUrl;
-            const card = node('div', 'gen-img-card');
-            const preview = node('img', 'gen-img-preview');
-            preview.src = fullSrc;
-            preview.alt = img.alt || img.name || (message.ai + ' 生成圖片');
-            preview.onclick = () => openImageModal(fullSrc, img.name || (message.ai + '-image.webp'));
-            const bar = node('div', 'gen-img-bar');
-            const nameSpan = node('span', 'gen-img-name', img.alt || img.name || (message.ai + ' 生成圖'));
-            const actWrap = node('div', 'gen-img-actions');
-            const dlLink = node('a', 'mini-btn', '⬇ 下載');
-            dlLink.href = fullSrc;
-            dlLink.download = img.name || (message.ai + '-image.webp');
-            const reuseBtn = node('button', 'mini-btn', '📎 帶入下一輪');
-            reuseBtn.type = 'button';
-            reuseBtn.onclick = () => {
-              if (draftImages.length >= 4) return status('單次最多附加 4 張圖片');
-              draftImages.push({
-                name: img.name || (message.ai + '-image.webp'),
-                type: img.type || 'image/webp',
-                dataUrl: fullSrc,
-                thumbUrl: previewSrc
-              });
-              renderAttachments();
-              status('已將「' + (img.name || message.ai + ' 生成圖') + '」加入下一輪附圖');
-            };
-            actWrap.append(dlLink, reuseBtn);
-            bar.append(nameSpan, actWrap);
-            card.append(preview, bar);
-            grid.append(card);
-          }
-          attWrap.append(grid);
-        } else {
-          for (const img of imgList) {
-            const fullSrc = img.dataUrl || img.thumbUrl;
-            const thumb = node('img', 'msg-thumb');
-            thumb.src = img.thumbUrl || img.dataUrl;
-            thumb.alt = img.name || '附加圖片';
-            thumb.style.cursor = 'zoom-in';
-            thumb.onclick = () => openImageModal(fullSrc, img.name || '附加圖片');
-            attWrap.append(thumb);
-          }
+      if (!isAiImg && imgList.length) {
+        for (const img of imgList) {
+          const fullSrc = img.dataUrl || img.thumbUrl;
+          const thumb = node('img', 'msg-thumb');
+          thumb.src = img.thumbUrl || img.dataUrl;
+          thumb.alt = img.name || '附加圖片';
+          thumb.style.cursor = 'zoom-in';
+          thumb.onclick = () => openImageModal(fullSrc, img.name || '附加圖片');
+          attWrap.append(thumb);
         }
       }
       body.append(attWrap);
@@ -1277,8 +1286,9 @@ function formatMessagesWithinBudget(messages, budget = MAX_CONTEXT_CHARS, option
   const plain = Boolean(options.plain);
   const formatted = messages.map(m => {
     const speaker = m.ai === '你' ? '使用者' : m.ai;
-    const raw = plain && m.ai !== '你' ? markdownToPlainForRelay(m.text) : m.text;
-    return speaker + '：' + trimMessageText(raw);
+    const baseText = m.ai === '你' ? m.text : stripCapturedPrivateImageMarkdown(m.text, m.images);
+    const raw = plain && m.ai !== '你' ? markdownToPlainForRelay(baseText) : baseText;
+    return speaker + '：' + trimMessageText(raw || (Array.isArray(m.images) && m.images.length ? '（已生成 ' + m.images.length + ' 張圖片）' : ''));
   });
   const kept = [];
   let total = 0;
@@ -1360,12 +1370,20 @@ function markImagesSentToAi(run, ai, sentList) {
 }
 
 function stripCapturedPrivateImageMarkdown(text, capturedImages) {
-  if (!text || !Array.isArray(capturedImages) || !capturedImages.length) return text || '';
-  // 若已成功抓回實圖，移除正文裡會因登入權限破圖的私密圖片 Markdown 連結
-  return text
-    .replace(/!\[[^\]]*\]\((?:https?:\/\/[^)]*(?:chatgpt\.com\/backend-api|oaiusercontent|googleusercontent|lh3\.google|blob:)[^)]*|blob:[^)]*)\)/gi, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  if (!text) return '';
+  const hasImages = Array.isArray(capturedImages) && capturedImages.length > 0;
+  let cleaned = String(text)
+    // 一律清除任何 base64 內嵌圖或 AI 私有圖片 Markdown（含跨行 alt），避免超長亂碼印在對話框
+    .replace(/!\[[\s\S]*?\]\(\s*(?:data:image\/[^)\s]+|blob:[^)\s]+|https?:\/\/[^)\s]*(?:chatgpt\.com\/backend-api|oaiusercontent\.com|googleusercontent\.com|lh3\.google|claude\.ai\/api)[^)\s]*)\s*\)/gi, '')
+    // 清除裸露的 data:image/...;base64,... 亂碼
+    .replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{32,}/gi, '')
+    // 清除因 alt 斷行殘留的裸私有圖片網址
+    .replace(/https?:\/\/[^\s<>()]+(?:chatgpt\.com\/backend-api\/estuary|oaiusercontent\.com\/files)[^\s<>()]*/gi, '');
+  if (hasImages) {
+    cleaned = cleaned
+      .replace(/^[ \t]*(?:已建立圖片|已生成圖片|Image created|Generated image)[ \t]*$/gmi, '');
+  }
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function formatAttachmentsBlock(urls, imageCount, files, includeFileText = true) {

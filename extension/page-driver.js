@@ -389,7 +389,9 @@ export async function runPageAction(m) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
     const tag = node.tagName;
     if (tag === 'BUTTON' || tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' ||
-        tag === 'SVG' || tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' ||
+        tag === 'SVG' || tag === 'CANVAS' || tag === 'PICTURE' || tag === 'SOURCE' ||
+        tag === 'IFRAME' || tag === 'OBJECT' || tag === 'EMBED' ||
+        tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' ||
         tag === 'FORM' || tag === 'NAV') return true;
     const role = node.getAttribute?.('role');
     if (role === 'button' || role === 'toolbar' || role === 'menu' || role === 'menubar') return true;
@@ -540,14 +542,18 @@ export async function runPageAction(m) {
           return inner;
         }
         if (tag === 'IMG') {
-          const src = node.getAttribute?.('src') || '';
-          if (!/^(?:https?:\/\/|data:image\/)/i.test(src)) return '';
+          // 所有 data:/blob: 圖片、AI 平台私有生成圖、或大尺寸生成圖均由 captureAnswerImages() 以圖片卡片獨立回傳，
+          // 絕不轉為 Markdown 塞進正文（避免超長 base64 或簽名網址變成亂碼）
+          const src = (node.getAttribute?.('src') || node.currentSrc || '').trim();
+          if (!/^https?:\/\//i.test(src)) return '';
+          if (/(?:chatgpt\.com\/backend-api|oaiusercontent\.com|googleusercontent\.com|lh3\.google|claude\.ai\/api)/i.test(src)) return '';
+          if (isImageBlurredPreview(node) || isLikelyGeneratedImage(node)) return '';
           const rect = node.getBoundingClientRect?.();
           const w = rect?.width || node.naturalWidth || 0;
           const h = rect?.height || node.naturalHeight || 0;
-          // 過濾掉微小頭像與圖示（小於 40px）
           if ((w > 0 && w < 40) && (h > 0 && h < 40)) return '';
-          const alt = (node.getAttribute?.('alt') || '圖片').replace(/[\[\]]/g, '').trim();
+          if (src.length > 400) return '';
+          const alt = (node.getAttribute?.('alt') || '圖片').replace(/[\[\]\r\n]+/g, ' ').trim().slice(0, 60);
           return '\n\n![' + alt + '](' + src + ')\n\n';
         }
         if (tag === 'P') {
@@ -838,6 +844,21 @@ export async function runPageAction(m) {
     return {images: captured};
   }
 
+  function sanitizeExtractedText(raw) {
+    if (!raw) return '';
+    return String(raw)
+      // 移除任何殘留的 base64 / blob / AI 私有簽名圖片 Markdown（含跨行 alt）
+      .replace(/!\[[\s\S]*?\]\(\s*(?:data:image\/[^)\s]+|blob:[^)\s]+|https?:\/\/[^)\s]*(?:chatgpt\.com\/backend-api|oaiusercontent\.com|googleusercontent\.com|lh3\.google|claude\.ai\/api)[^)\s]*)\s*\)/gi, '')
+      // 移除裸露的 data:image/...;base64,... 超長亂碼
+      .replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{32,}/gi, '')
+      // 移除超長私有圖片網址裸連結
+      .replace(/https?:\/\/[^\s<>()]+(?:chatgpt\.com\/backend-api\/estuary|oaiusercontent\.com\/files)[^\s<>()]*/gi, '')
+      // 移除 ChatGPT 圖片卡片 UI 殘留的獨立標題行（例如「已建立圖片」）
+      .replace(/^[ \t]*(?:已建立圖片|已生成圖片|Image created|Generated image)[ \t]*$/gmi, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
   function extractText(el) {
     if (!el) return '';
     // 若容器內有專屬 markdown 回答區塊（例如 ChatGPT / Claude / Gemini 的正文區），優先轉為標準 Markdown 保留表格與格式
@@ -847,12 +868,12 @@ export async function runPageAction(m) {
     );
     if (markdowns.length) {
       const joined = markdowns
-        .map(n => domToMarkdown(n) || (n.innerText || n.textContent || '').trim())
+        .map(n => sanitizeExtractedText(domToMarkdown(n)) || sanitizeExtractedText((n.innerText || n.textContent || '').trim()))
         .filter(Boolean)
         .join('\n\n');
       if (joined) return joined;
     }
-    return domToMarkdown(el) || cleanText(el);
+    return sanitizeExtractedText(domToMarkdown(el)) || sanitizeExtractedText(cleanText(el));
   }
 
   function overlapsComposer(el, comp) {
