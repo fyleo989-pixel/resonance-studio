@@ -2,11 +2,12 @@
 
 const $ = id => document.getElementById(id);
 const defaultParticipants = ['ChatGPT', 'Claude', 'Gemini'];
-const builtinProviders = ['ChatGPT', 'Claude', 'Gemini', 'Grok', 'DeepSeek', 'Perplexity', 'Copilot', 'Qwen', 'Kimi', 'Mistral'];
+const builtinProviders = ['ChatGPT', 'Claude', 'Gemini', 'AI Studio', 'Grok', 'DeepSeek', 'Perplexity', 'Copilot', 'Qwen', 'Kimi', 'Mistral'];
 const officialUrls = {
   ChatGPT: 'https://chatgpt.com/',
   Claude: 'https://claude.ai/new',
   Gemini: 'https://gemini.google.com/app',
+  'AI Studio': 'https://aistudio.google.com/prompts/new_chat',
   Grok: 'https://grok.com/',
   DeepSeek: 'https://chat.deepseek.com/',
   Perplexity: 'https://www.perplexity.ai/',
@@ -19,6 +20,7 @@ const defaultModels = {
   ChatGPT: 'gpt-4o',
   Claude: 'claude-sonnet-4-5',
   Gemini: 'gemini-2.5-pro',
+  'AI Studio': 'gemini-2.5-pro',
   Grok: 'grok-3',
   DeepSeek: 'deepseek-chat',
   Perplexity: 'sonar',
@@ -28,6 +30,7 @@ const defaultModels = {
   Mistral: 'mistral-large-latest'
 };
 const apiHints = {
+  'AI Studio': {label: 'AI Studio（Google AI Studio）', placeholder: 'AIza...'},
   Grok: {label: 'Grok（xAI）', placeholder: 'xai-...'},
   DeepSeek: {label: 'DeepSeek', placeholder: 'sk-...'},
   Perplexity: {label: 'Perplexity', placeholder: 'pplx-...'},
@@ -39,6 +42,7 @@ const speakerStyles = {
   ChatGPT: {badge: 'GPT', cls: 'ai-chatgpt'},
   Claude: {badge: 'CL', cls: 'ai-claude'},
   Gemini: {badge: '✦', cls: 'ai-gemini'},
+  'AI Studio': {badge: 'AS', cls: 'ai-aistudio'},
   Grok: {badge: 'GK', cls: 'ai-grok'},
   DeepSeek: {badge: 'DS', cls: 'ai-deepseek'},
   Perplexity: {badge: 'PX', cls: 'ai-perplexity'},
@@ -82,7 +86,7 @@ function getOfficialUrl(ai) {
   return found ? found.url : '';
 }
 function supportsOfficialApi(ai) {
-  return ['ChatGPT', 'Claude', 'Gemini', 'Grok', 'DeepSeek', 'Perplexity', 'Qwen', 'Kimi', 'Mistral'].includes(ai);
+  return ['ChatGPT', 'Claude', 'Gemini', 'AI Studio', 'Grok', 'DeepSeek', 'Perplexity', 'Qwen', 'Kimi', 'Mistral'].includes(ai);
 }
 
 let localDiagnostics = [];
@@ -100,7 +104,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.8.0', steps: localDiagnostics, connector: result.entries
+      website: '0.8.1', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -139,6 +143,8 @@ let connectorVersion = '';
 let availableTabs = {};
 for (const ai of builtinProviders) availableTabs[ai] = [];
 let moreAisOpen = false;
+const expandedAiSettings = new Set();
+let dragInsertAfter = false;
 let working = false;
 let execution = 0;
 let draftUrls = [];
@@ -467,10 +473,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.8.0') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.8.0 以支援 10 大主流 AI 與自訂網站）';
+    if (connection && compareVersion(connectorVersion, '0.8.1') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.8.1 以支援 Google AI Studio 與 11 大主流 AI）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.8.0';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.8.1';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -1038,9 +1044,13 @@ function render() {
   function buildActiveRow(ai) {
     const index = r.order.indexOf(ai);
     const activeRank = activeAis.indexOf(ai);
+    const aiMode = getAiMode(r, ai);
+    const isExpanded = expandedAiSettings.has(ai);
     const row = node('div', 'person');
     const top = node('div', 'person-top');
     const left = node('div', 'person-left');
+    const handle = node('span', 'drag-handle', '⋮⋮');
+    handle.title = '拖曳調整發言順序';
     const badge = node('span', 'order-badge', activeRank >= 0 ? String(activeRank + 1) : '—');
     const label = node('label');
     const checkbox = node('input');
@@ -1050,40 +1060,26 @@ function render() {
     checkbox.onchange = () => {
       const chosen = new Set(r.participants);
       chosen.delete(ai);
+      expandedAiSettings.delete(ai);
       r.participants = r.order.filter(p => chosen.has(p));
       save();
       render();
     };
     label.append(checkbox, document.createTextNode(ai));
-    left.append(badge, label);
+    left.append(handle, badge, label);
+
+    const modeShort = {auto: '自動', manual: '手動', api: 'API'}[aiMode] || '自動';
+    const pinnedMark = aiMode === 'auto' && r.aiState?.[ai]?.pinnedTabId ? '📌' : '';
+    const modePill = node('span', 'person-mode-pill', pinnedMark + modeShort);
+    modePill.title = '目前模式：' + modeShort + (pinnedMark ? '（已固定分頁）' : '');
 
     const rightBtns = node('div', 'person-actions');
-    const up = node('button', 'secondary move-btn', '↑');
-    up.type = 'button';
-    up.title = '上移順序';
-    up.disabled = !!run || activeRank <= 0;
-    up.onclick = () => {
-      if (activeRank <= 0) return;
-      const targetIndex = r.order.indexOf(activeAis[activeRank - 1]);
-      reorderParticipant(r, index, targetIndex);
-    };
-
-    const down = node('button', 'secondary move-btn', '↓');
-    down.type = 'button';
-    down.title = '下移順序';
-    down.disabled = !!run || activeRank >= activeAis.length - 1;
-    down.onclick = () => {
-      if (activeRank >= activeAis.length - 1) return;
-      const targetIndex = r.order.indexOf(activeAis[activeRank + 1]);
-      reorderParticipant(r, index, targetIndex);
-    };
-
-    const open = node('button', 'secondary', '開啟 ↗');
+    const open = node('button', 'secondary icon-btn', '↗');
     open.type = 'button';
+    open.title = '開啟或切換至 ' + ai + ' 分頁';
     open.onclick = async () => {
-      const aiMode = getAiMode(r, ai);
-      // 安全手動模式下只用瀏覽器直接開官方網頁，絕不透過擴充功能注入任何腳本
-      if (aiMode === 'manual' || !connection) {
+      const curMode = getAiMode(r, ai);
+      if (curMode === 'manual' || !connection) {
         const target = (r.reuseChats && r.aiState?.[ai]?.conversationUrl) || getOfficialUrl(ai);
         window.open?.(target, '_blank', 'noopener');
         status(ai + ' 網頁已開啟（安全手動模式，不注入腳本）');
@@ -1104,119 +1100,198 @@ function render() {
       } catch (e) { status(e.message); }
     };
     open.disabled = working;
-    rightBtns.append(up, down, open);
-    top.append(left, rightBtns);
 
-    const modeSelect = node('select', 'person-mode');
-    modeSelect.title = ai + ' 的運作模式';
-    const modeOptions = [
-      ['auto', isCustomAi(ai) ? '自動網頁（通用偵測）' : '自動網頁（擴充功能）'],
-      ['manual', '安全手動（零腳本注入）']
-    ];
-    if (supportsOfficialApi(ai)) modeOptions.push(['api', '官方 API（使用金鑰）']);
-    for (const [val, text] of modeOptions) {
-      const opt = node('option', '', text);
-      opt.value = val;
-      modeSelect.append(opt);
-    }
-    const curMode = getAiMode(r, ai);
-    modeSelect.value = (curMode === 'api' && !supportsOfficialApi(ai)) ? 'auto' : curMode;
-    modeSelect.disabled = !!run;
-    modeSelect.onchange = () => {
-      r.aiModes[ai] = modeSelect.value;
-      r.mode = computeAggregateMode(r);
-      if (modeSelect.value === 'api' && !(ensureApiConfig(ai).apiKey || '').trim() && $('apiSettings')) {
-        $('apiSettings').open = true;
-      }
-      save();
+    const gear = node('button', 'secondary icon-btn' + (isExpanded ? ' active' : ''), '⚙');
+    gear.type = 'button';
+    gear.title = isExpanded ? '隱藏 ' + ai + ' 的個別設定' : '展開 ' + ai + ' 的個別設定（模式、固定分頁）';
+    gear.onclick = () => {
+      if (expandedAiSettings.has(ai)) expandedAiSettings.delete(ai);
+      else expandedAiSettings.add(ai);
       render();
     };
 
+    rightBtns.append(modePill, open, gear);
+    top.append(left, rightBtns);
+    row.append(top);
+
+    // 拖曳排序（支援依滑鼠上半／下半精準顯示插入線並調整順序）
     if (!run) {
       row.draggable = true;
-      row.ondragstart = () => {
+      row.ondragstart = e => {
+        if (e?.target?.closest?.('select, button, input')) {
+          e.preventDefault?.();
+          return;
+        }
         draggingAi = ai;
+        dragInsertAfter = false;
         row.classList.add('dragging');
+        if (e?.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', ai); } catch {}
+        }
       };
       row.ondragover = e => {
         e.preventDefault();
-        if (draggingAi && draggingAi !== ai) row.classList.add('drag-over');
+        if (!draggingAi || draggingAi === ai) return;
+        const rect = row.getBoundingClientRect?.();
+        const after = rect ? (e.clientY - rect.top) > rect.height / 2 : false;
+        dragInsertAfter = after;
+        row.classList.toggle('drag-over-top', !after);
+        row.classList.toggle('drag-over-bottom', after);
       };
-      row.ondragleave = () => row.classList.remove('drag-over');
+      row.ondragleave = () => {
+        row.classList.remove('drag-over-top');
+        row.classList.remove('drag-over-bottom');
+      };
       row.ondrop = e => {
         e.preventDefault();
-        row.classList.remove('drag-over');
+        row.classList.remove('drag-over-top');
+        row.classList.remove('drag-over-bottom');
         if (!draggingAi || draggingAi === ai) return;
         const from = r.order.indexOf(draggingAi);
-        const to = r.order.indexOf(ai);
+        let to = r.order.indexOf(ai);
+        if (dragInsertAfter && from < to) {
+          // 往下移到目標下方，移除 from 後目標索引會減 1，直接用 to 即可落於目標之後
+        } else if (dragInsertAfter && from > to) {
+          to = Math.min(r.order.length - 1, to + 1);
+        } else if (!dragInsertAfter && from < to) {
+          to = Math.max(0, to - 1);
+        }
         draggingAi = null;
         reorderParticipant(r, from, to);
       };
       row.ondragend = () => {
         draggingAi = null;
         row.classList.remove('dragging');
-        row.classList.remove('drag-over');
+        row.classList.remove('drag-over-top');
+        row.classList.remove('drag-over-bottom');
       };
     }
 
-    row.append(top, modeSelect);
-
-    // 自動網頁模式下提供「固定特定分頁」選擇器
-    if (getAiMode(r, ai) === 'auto') {
-      const tabRow = node('div', 'person-tab-row');
-      const tabSelect = node('select', 'person-tab');
-      tabSelect.title = '指定 ' + ai + ' 要固定使用的瀏覽器分頁';
-      const autoOpt = node('option', '', '分頁：自動固定同對話分頁');
-      autoOpt.value = '';
-      tabSelect.append(autoOpt);
-      const listForAi = availableTabs[ai] || [];
-      const st = r.aiState?.[ai];
-      const currentPinned = st?.pinnedTabId || null;
-      let pinnedFound = false;
-      for (const t of listForAi) {
-        const opt = node('option', '', '📌 ' + t.title + ' (' + (t.path.length > 18 ? t.path.slice(0, 18) + '…' : t.path) + ')');
-        opt.value = String(t.id);
-        if (currentPinned && t.id === currentPinned) pinnedFound = true;
-        tabSelect.append(opt);
+    // 個別 AI 設定抽屜（預設隱藏，點擊 ⚙ 展開）
+    if (isExpanded) {
+      const drawer = node('div', 'person-drawer');
+      const modeSelect = node('select', 'person-mode');
+      modeSelect.title = ai + ' 的運作模式';
+      const modeOptions = [
+        ['auto', isCustomAi(ai) ? '自動網頁（通用偵測）' : '自動網頁（擴充功能）'],
+        ['manual', '安全手動（零腳本注入）']
+      ];
+      if (supportsOfficialApi(ai)) modeOptions.push(['api', '官方 API（使用金鑰）']);
+      for (const [val, text] of modeOptions) {
+        const opt = node('option', '', text);
+        opt.value = val;
+        modeSelect.append(opt);
       }
-      if (currentPinned && !pinnedFound) {
-        const missingOpt = node('option', '', '📌 ' + (st?.pinnedTabTitle || '原固定分頁') + '（已關閉）');
-        missingOpt.value = String(currentPinned);
-        tabSelect.append(missingOpt);
-      }
-      tabSelect.value = currentPinned ? String(currentPinned) : '';
-      tabSelect.disabled = !!run;
-      tabSelect.onchange = () => {
-        r.aiState = normalizeAiState(r.aiState);
-        const prev = r.aiState[ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: '', pinnedTabId: null, pinnedTabTitle: '', lastTabId: null};
-        if (!tabSelect.value) {
-          r.aiState[ai] = {...prev, pinnedTabId: null, pinnedTabTitle: ''};
-          status(ai + ' 已恢復為自動管理分頁');
-        } else {
-          const id = Number(tabSelect.value);
-          const picked = (availableTabs[ai] || []).find(t => t.id === id);
-          const convUrl = picked && picked.path && picked.path !== '/' && picked.path !== '/new' && picked.path !== '/app'
-            ? picked.url
-            : prev.conversationUrl;
-          r.aiState[ai] = {
-            ...prev,
-            pinnedTabId: id,
-            pinnedTabTitle: picked?.title || prev.pinnedTabTitle || ai,
-            lastTabId: id,
-            conversationUrl: convUrl
-          };
-          status(ai + ' 已固定使用分頁：' + (picked?.title || ('#' + id)));
+      modeSelect.value = (aiMode === 'api' && !supportsOfficialApi(ai)) ? 'auto' : aiMode;
+      modeSelect.disabled = !!run;
+      modeSelect.onchange = () => {
+        r.aiModes[ai] = modeSelect.value;
+        r.mode = computeAggregateMode(r);
+        if (modeSelect.value === 'api' && !(ensureApiConfig(ai).apiKey || '').trim() && $('apiSettings')) {
+          $('apiSettings').open = true;
         }
         save();
         render();
       };
-      const refreshBtn = node('button', 'secondary tab-refresh-btn', '↻');
-      refreshBtn.type = 'button';
-      refreshBtn.title = '重新整理目前瀏覽器開啟的 AI 分頁清單';
-      refreshBtn.disabled = !!run || !connection;
-      refreshBtn.onclick = () => refreshTabs(false);
-      tabRow.append(tabSelect, refreshBtn);
-      row.append(tabRow);
+      drawer.append(modeSelect);
+
+      if (getAiMode(r, ai) === 'auto') {
+        const tabRow = node('div', 'person-tab-row');
+        const tabSelect = node('select', 'person-tab');
+        tabSelect.title = '指定 ' + ai + ' 要固定使用的瀏覽器分頁';
+        const autoOpt = node('option', '', '分頁：自動固定同對話分頁');
+        autoOpt.value = '';
+        tabSelect.append(autoOpt);
+        const listForAi = availableTabs[ai] || [];
+        const st = r.aiState?.[ai];
+        const currentPinned = st?.pinnedTabId || null;
+        let pinnedFound = false;
+        for (const t of listForAi) {
+          const opt = node('option', '', '📌 ' + t.title + ' (' + (t.path.length > 18 ? t.path.slice(0, 18) + '…' : t.path) + ')');
+          opt.value = String(t.id);
+          if (currentPinned && t.id === currentPinned) pinnedFound = true;
+          tabSelect.append(opt);
+        }
+        if (currentPinned && !pinnedFound) {
+          const missingOpt = node('option', '', '📌 ' + (st?.pinnedTabTitle || '原固定分頁') + '（已關閉）');
+          missingOpt.value = String(currentPinned);
+          tabSelect.append(missingOpt);
+        }
+        tabSelect.value = currentPinned ? String(currentPinned) : '';
+        tabSelect.disabled = !!run;
+        tabSelect.onchange = () => {
+          r.aiState = normalizeAiState(r.aiState);
+          const prev = r.aiState[ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: '', pinnedTabId: null, pinnedTabTitle: '', lastTabId: null};
+          if (!tabSelect.value) {
+            r.aiState[ai] = {...prev, pinnedTabId: null, pinnedTabTitle: ''};
+            status(ai + ' 已恢復為自動管理分頁');
+          } else {
+            const id = Number(tabSelect.value);
+            const picked = (availableTabs[ai] || []).find(t => t.id === id);
+            const convUrl = picked && picked.path && picked.path !== '/' && picked.path !== '/new' && picked.path !== '/app'
+              ? picked.url
+              : prev.conversationUrl;
+            r.aiState[ai] = {
+              ...prev,
+              pinnedTabId: id,
+              pinnedTabTitle: picked?.title || prev.pinnedTabTitle || ai,
+              lastTabId: id,
+              conversationUrl: convUrl
+            };
+            status(ai + ' 已固定使用分頁：' + (picked?.title || ('#' + id)));
+          }
+          save();
+          render();
+        };
+        const refreshBtn = node('button', 'secondary tab-refresh-btn', '↻');
+        refreshBtn.type = 'button';
+        refreshBtn.title = '重新整理目前瀏覽器開啟的 AI 分頁清單';
+        refreshBtn.disabled = !!run || !connection;
+        refreshBtn.onclick = () => refreshTabs(false);
+        tabRow.append(tabSelect, refreshBtn);
+        drawer.append(tabRow);
+      }
+
+      const footerRow = node('div', 'person-drawer-row');
+      footerRow.append(node('span', 'person-drawer-label', '順序微調'));
+      const orderBtns = node('div', 'person-order-btns');
+      const up = node('button', 'secondary', '↑ 上移');
+      up.type = 'button';
+      up.disabled = !!run || activeRank <= 0;
+      up.onclick = () => {
+        if (activeRank <= 0) return;
+        reorderParticipant(r, index, r.order.indexOf(activeAis[activeRank - 1]));
+      };
+      const down = node('button', 'secondary', '↓ 下移');
+      down.type = 'button';
+      down.disabled = !!run || activeRank >= activeAis.length - 1;
+      down.onclick = () => {
+        if (activeRank >= activeAis.length - 1) return;
+        reorderParticipant(r, index, r.order.indexOf(activeAis[activeRank + 1]));
+      };
+      orderBtns.append(up, down);
+      if (isCustomAi(ai)) {
+        const delBtn = node('button', 'secondary', '移除');
+        delBtn.type = 'button';
+        delBtn.disabled = !!run;
+        delBtn.onclick = () => {
+          customAis = customAis.filter(x => x.name !== ai);
+          expandedAiSettings.delete(ai);
+          saveCustomAis();
+          for (const rm of data.rooms) {
+            rm.participants = rm.participants.filter(p => p !== ai);
+            rm.order = normalizeOrder(rm.order, rm.participants);
+          }
+          save();
+          render();
+          status('已移除自訂 AI「' + ai + '」');
+        };
+        orderBtns.append(delBtn);
+      }
+      footerRow.append(orderBtns);
+      drawer.append(footerRow);
+      row.append(drawer);
     }
 
     return row;
@@ -1282,9 +1357,9 @@ function render() {
 
   if ($('orderHint')) {
     const seq = r.participants.length
-      ? r.participants.map(ai => ai + '(' + ({auto: '自動', manual: '手動', api: 'API'}[getAiMode(r, ai)]) + ')').join(' → ')
+      ? r.participants.join(' → ')
       : '尚未勾選 AI';
-    $('orderHint').textContent = '目前順序：' + seq + '。可拖曳或按 ↑↓ 調整順序。';
+    $('orderHint').textContent = '目前順序：' + seq;
   }
   if ($('chatSessionHint')) {
     const boundAis = allProviders().filter(ai => r.aiState?.[ai]?.lastSyncedCount > 0);
@@ -1762,7 +1837,7 @@ async function callOfficialApiDirect(payload) {
     return {state: 'complete', text, model};
   }
 
-  if (ai === 'Gemini') {
+  if (ai === 'Gemini' || ai === 'AI Studio') {
     const contents = history.map(h => ({role: h.role === 'assistant' ? 'model' : 'user', parts: [{text: h.content}]}));
     const parts = [];
     for (const f of pdfFiles) {
@@ -2517,6 +2592,51 @@ $('newRoom').onclick = () => {
   render();
 };
 $('theme').onclick = () => { data.theme = data.theme === 'light' ? 'dark' : 'light'; save(); render(); };
+function buildAntigravityBrief(r) {
+  if (!r) return '';
+  const parts = [];
+  parts.push('# 共鳴討論室交辦單：' + r.name);
+  if (r.participants?.length) {
+    parts.push('- 參與 AI：' + r.participants.join(' → '));
+  }
+  if ((r.memory || '').trim()) {
+    parts.push('\n## 專案背景\n' + r.memory.trim());
+  }
+  if ((r.decision || '').trim()) {
+    parts.push('\n## 已定案決策備註\n' + r.decision.trim());
+  }
+  const msgs = Array.isArray(r.messages) ? r.messages : [];
+  if (msgs.length) {
+    // 從最後一次使用者提問開始取（或最多取最後 8 則），確保包含最新一輪完整共識
+    let startIdx = Math.max(0, msgs.length - 8);
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].ai === '你') {
+        startIdx = Math.max(0, Math.min(startIdx, i));
+        break;
+      }
+    }
+    const slice = msgs.slice(startIdx);
+    const lines = slice.map(m => {
+      const who = m.ai === '你' ? '使用者提問' : (m.ai + (m.round ? '（第 ' + m.round + ' 輪）' : ''));
+      const clean = m.ai === '你' ? (m.text || '').trim() : stripCapturedPrivateImageMarkdown(m.text, m.images);
+      const imgHint = Array.isArray(m.images) && m.images.length ? '\n（附圖 ' + m.images.length + ' 張）' : '';
+      return '### ' + who + '\n' + trimMessageText(clean || '（無文字內容）', 2600) + imgHint;
+    });
+    parts.push('\n## 最新討論紀錄\n' + lines.join('\n\n'));
+  }
+  parts.push('\n---\n請依據以上在《共鳴》討論出的脈絡與共識，協助規劃並開始實作。');
+  return parts.join('\n').trim();
+}
+if ($('copyForAntigravity')) {
+  $('copyForAntigravity').onclick = () => {
+    const r = room();
+    if (!r.messages.length && !(r.memory || '').trim() && !(r.decision || '').trim()) {
+      return status('這個討論室目前還沒有內容可以整理喔');
+    }
+    const brief = buildAntigravityBrief(r);
+    copyText(brief, '已整理給 Antigravity 的實作交辦單（共 ' + brief.length + ' 字），直接貼上即可！');
+  };
+}
 $('togglePanel').onclick = () => {
   if (innerWidth <= 900) $('panel').classList.toggle('open');
   else document.querySelector('.layout').classList.toggle('collapsed');

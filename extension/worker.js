@@ -5,6 +5,7 @@ const urls = {
   ChatGPT:'https://chatgpt.com/',
   Claude:'https://claude.ai/new',
   Gemini:'https://gemini.google.com/app',
+  'AI Studio':'https://aistudio.google.com/prompts/new_chat',
   Grok:'https://grok.com/',
   DeepSeek:'https://chat.deepseek.com/',
   Perplexity:'https://www.perplexity.ai/',
@@ -183,6 +184,9 @@ function isNonChatPath(ai, pathname) {
   }
   if (ai === 'Gemini') {
     return /^(?:\/u\/\d+)?\/(?:share|faq|updates|extensions|settings|saved-info|gems\/view)(?:\/|$)/i.test(p);
+  }
+  if (ai === 'AI Studio') {
+    return /^\/(?:apikey|api-keys|usage|billing|plan_information|library|live|apps|settings|login|auth)(?:\/|$)/i.test(p);
   }
   return /^\/(?:share|login|signin|signup|auth|oauth|pricing|settings|account|privacy|terms|download|docs|logout)(?:\/|$)/i.test(p);
 }
@@ -403,7 +407,8 @@ async function callOfficialApi(m) {
   const model = (m.model || '').trim();
   const customEndpoint = normalizeCustomUrl(m.apiBaseUrl);
   const compatEndpoint = openaiCompatEndpoints[ai] || customEndpoint;
-  if (ai !== 'Claude' && ai !== 'Gemini' && !compatEndpoint) {
+  const isGeminiLike = ai === 'Gemini' || ai === 'AI Studio';
+  if (ai !== 'Claude' && !isGeminiLike && !compatEndpoint) {
     throw Error(ai + ' 尚未設定 API 端點，請改用自動網頁或安全手動模式');
   }
   if (!apiKey) throw Error('請先設定 ' + ai + ' 的官方 API Key');
@@ -418,7 +423,7 @@ async function callOfficialApi(m) {
   const timer = setTimeout(() => controller.abort(), 120000);
 
   try {
-    if (ai !== 'Claude' && ai !== 'Gemini' && compatEndpoint) {
+    if (ai !== 'Claude' && !isGeminiLike && compatEndpoint) {
       const messages = [];
       if (systemPrompt) messages.push({role: 'system', content: systemPrompt});
       for (const h of history) {
@@ -495,7 +500,7 @@ async function callOfficialApi(m) {
       return {state: 'complete', text, model};
     }
 
-    if (ai === 'Gemini') {
+    if (isGeminiLike) {
       const contents = [];
       for (const h of history) {
         if (!h || typeof h.content !== 'string') continue;

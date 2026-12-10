@@ -10,6 +10,7 @@
 .message.ai-chatgpt{--ai-color:#10a37f}
 .message.ai-claude{--ai-color:#d97757}
 .message.ai-gemini{--ai-color:#6c8cff}
+.message.ai-aistudio{--ai-color:#4285f4}
 .message.ai-grok{--ai-color:#9aa5b1}
 .message.ai-deepseek{--ai-color:#4d6bfe}
 .message.ai-perplexity{--ai-color:#20b2aa}
@@ -165,5 +166,35 @@
 .custom-ai-form input{font:inherit;font-size:12px;color:inherit;background:var(--input);border:1px solid var(--line);border-radius:7px;padding:6px 8px;width:100%;outline:none}
 .custom-ai-form input:focus{border-color:var(--accent)}
 .custom-ai-form button{font-size:12px;padding:7px 10px}
+
+/* v0.8.1：極簡拖曳排序列、可隱藏個別 AI 設定、清爽分組與 Antigravity 交辦按鈕 */
+.header-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.header-actions button{font-size:12px;padding:7px 11px}
+.panel-head{display:flex;flex-direction:column;gap:2px}
+.panel-tip{font-size:11px}
+.order-hint{font-size:11px;line-height:1.5}
+.panel-grid{display:grid;gap:8px}
+.panel-grid-2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.panel-group{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:color-mix(in srgb,var(--input) 30%,transparent)}
+.panel-group summary{cursor:pointer;font-size:12.5px;font-weight:600;user-select:none}
+.panel-group-body{display:grid;gap:8px;margin-top:9px}
+.person{position:relative;gap:0;padding:6px 8px;margin-bottom:6px;transition:border-color .15s,background .15s,box-shadow .15s,opacity .15s}
+.person.dragging{opacity:.42;border-style:dashed}
+.person.drag-over-top{box-shadow:inset 0 2px 0 0 var(--accent);border-top-color:var(--accent)}
+.person.drag-over-bottom{box-shadow:inset 0 -2px 0 0 var(--accent);border-bottom-color:var(--accent)}
+.drag-handle{flex:none;color:var(--muted);font-size:13px;line-height:1;letter-spacing:-1px;cursor:grab;user-select:none;padding:2px 2px 2px 0;opacity:.75}
+.person:hover .drag-handle{opacity:1;color:var(--accent)}
+.person.dragging .drag-handle{cursor:grabbing}
+.person-left{gap:5px}
+.person-left label{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.person-mode-pill{font-size:10px;color:var(--muted);background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:1px 6px;flex:none;white-space:nowrap}
+.person-actions{gap:4px}
+.person-actions .icon-btn{padding:4px 6px;font-size:11.5px;line-height:1.1;border-radius:6px}
+.person-actions .icon-btn.active{border-color:var(--accent);color:var(--accent);background:var(--panel)}
+.person-drawer{display:grid;gap:6px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+.person-drawer-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.person-drawer-label{font-size:11px;color:var(--muted)}
+.person-order-btns{display:flex;align-items:center;gap:4px}
+.person-order-btns button{padding:3px 7px;font-size:11px;border-radius:6px}
 
 

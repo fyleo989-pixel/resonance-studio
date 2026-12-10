@@ -180,6 +180,64 @@ export async function runPageAction(m) {
       conversation: /^(?:\/u\/\d+)?\/(?:app|gem\/[^/]+)\/[\w-]+$/,
       landing: /^(?:\/u\/\d+)?\/(?:app|gem\/[^/]+)?\/?$/
     },
+    'aistudio.google.com': {
+      composer: [
+        'ms-prompt-input-wrapper textarea',
+        'ms-autosize-textarea textarea',
+        'textarea[aria-label*="Type something" i]',
+        'textarea[aria-label*="prompt" i]',
+        'textarea[placeholder*="Type something" i]',
+        'textarea[placeholder*="Start typing" i]',
+        'textarea[placeholder*="輸入"]',
+        'footer textarea',
+        'main textarea',
+        'textarea'
+      ],
+      user: [
+        'ms-chat-turn[data-turn-role="User"]',
+        '.chat-turn-container.user',
+        '[data-turn-role="User"]',
+        '.user-prompt-container'
+      ],
+      answers: [
+        'ms-chat-turn[data-turn-role="Model"] ms-cmark-node',
+        'ms-chat-turn[data-turn-role="Model"] .turn-content',
+        'ms-chat-turn[data-turn-role="Model"]',
+        '.chat-turn-container.model .turn-content',
+        '.chat-turn-container.model',
+        '[data-turn-role="Model"]',
+        '.model-prompt-container'
+      ],
+      send: [
+        'ms-run-button button:not([disabled])',
+        'run-button button:not([disabled])',
+        'button[aria-label="Run"]',
+        'button[aria-label*="Run" i]',
+        'button[aria-label*="執行"]',
+        'button[aria-label*="Send" i]',
+        'button[type="submit"]'
+      ],
+      stop: [
+        'ms-run-button button[aria-label*="Stop" i]',
+        'button[aria-label*="Stop" i]',
+        'button[aria-label*="停止"]',
+        'button[aria-label*="Cancel" i]'
+      ],
+      streaming: [
+        'ms-chat-turn[data-turn-role="Model"] .loading',
+        'ms-chat-turn [aria-busy="true"]',
+        '.running-indicator'
+      ],
+      complete: [
+        'ms-chat-turn-options button',
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="Good response" i]',
+        'button[aria-label*="Rerun" i]'
+      ],
+      conversation: /^\/(?:u\/\d+\/)?prompts\/(?!new_chat\b)[\w-]+/,
+      landing: /^\/(?:u\/\d+\/)?(?:prompts(?:\/new_chat)?)?\/?$/
+    },
     'grok.com': {
       composer: [
         '.ProseMirror[contenteditable="true"]',
@@ -1219,7 +1277,7 @@ export async function runPageAction(m) {
   function extractText(el) {
     if (!el) return '';
     // 若容器內有專屬 markdown 回答區塊（例如各大 AI 的正文區），優先轉為標準 Markdown 保留表格與格式
-    const allMarkdowns = queryIn(el, '.markdown, .markdown-body, .ds-markdown, .prose, .standard-markdown, .response-message-content, .segment-content-box, [class*="response-content-markdown"], message-content').filter(visible);
+    const allMarkdowns = queryIn(el, '.markdown, .markdown-body, .ds-markdown, .prose, .standard-markdown, .response-message-content, .segment-content-box, [class*="response-content-markdown"], ms-cmark-node, .turn-content, message-content').filter(visible);
     const markdowns = allMarkdowns.filter(node =>
       !allMarkdowns.some(other => other !== node && containsCrossingShadow(other, node))
     );
@@ -2021,7 +2079,8 @@ export async function runPageAction(m) {
       const nonChatPatterns = {
         'claude.ai': /^\/(?:artifact|artifacts|public|share|settings|login|auth|pricing|download|docs|recents|upgrade|logout|oauth)(?:\/|$)/i,
         'chatgpt.com': /^\/(?:share|auth|pricing|admin|settings|codex|sora|library|apps)(?:\/|$)/i,
-        'gemini.google.com': /^(?:\/u\/\d+)?\/(?:share|faq|updates|extensions|settings|saved-info|gems\/view)(?:\/|$)/i
+        'gemini.google.com': /^(?:\/u\/\d+)?\/(?:share|faq|updates|extensions|settings|saved-info|gems\/view)(?:\/|$)/i,
+        'aistudio.google.com': /^\/(?:apikey|api-keys|usage|billing|plan_information|library|live|apps|settings|login|auth)(?:\/|$)/i
       };
       const defaultNonChatRe = /^\/(?:share|login|signin|signup|auth|oauth|pricing|settings|account|privacy|terms|download|docs|logout)(?:\/|$)/i;
       const rawPath = location.pathname || '/';

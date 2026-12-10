@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.8.0">
+<link rel="stylesheet" href="style.css?v=0.8.1">
 </head>
 <body>
 <div class="layout">
@@ -18,13 +18,13 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.8.0" download>下載 Edge 連接器 v0.8.0</a>
+<a href="connector.zip?v=0.8.1" download>下載 Edge 連接器 v0.8.1</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.8.0</small>
+<small>共鳴 Web · v0.8.1</small>
 </div>
 </aside>
 <main>
-<header><h1 id="roomName">新討論室</h1><button id="togglePanel" class="secondary">討論設定</button></header>
+<header><h1 id="roomName">新討論室</h1><div class="header-actions"><button id="copyForAntigravity" class="secondary" type="button" title="將本討論室的背景、決策與最新共識整理成實作單，一鍵貼給 Antigravity">⚡ 交給 Antigravity</button><button id="togglePanel" class="secondary">討論設定</button></div></header>
 <div class="statusbar"><span class="dot"></span><span id="connection">正在檢查連接器…</span><button id="check" class="secondary">重新檢查</button></div>
 <div class="statusbar"><span id="status" role="status">準備開始</span><span id="roundLabel"></span></div>
 <details id="diagnostics" class="diagnostics">
@@ -74,7 +74,10 @@
 </footer>
 </main>
 <aside id="panel" class="right">
+<div class="panel-head">
 <h2>討論設定</h2>
+<span class="muted panel-tip">拖曳 ⋮⋮ 改順序 · 點 ⚙ 展開設定</span>
+</div>
 <div id="participants"></div>
 <details id="customAiBox" class="custom-ai-box">
 <summary>＋ 新增其他 AI 網站</summary>
@@ -85,7 +88,25 @@
 <button id="addCustomAi" class="secondary" type="button">加入討論清單</button>
 </div>
 </details>
+<p id="orderHint" class="muted order-hint">目前順序：ChatGPT → Claude → Gemini</p>
+<hr>
+<div class="panel-grid">
+<label>討論方式<select id="flow"><option value="relay">依序接話</option><option value="return">依序接話，回到第一位</option><option value="independent">同題各答</option></select></label>
+<div class="panel-grid-2">
+<label>接話輪數<select id="rounds"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
+<label>回答篇幅<select id="replyLength"><option value="concise">精簡重點</option><option value="standard">標準分析</option><option value="detailed">深入詳述</option></select></label>
+</div>
+</div>
+<details id="advancedSettings" class="panel-group">
+<summary>連線模式與分頁管理</summary>
+<div class="panel-group-body">
 <label>快速套用模式<select id="mode"><option value="mixed">各 AI 個別設定（混合）</option><option value="auto">全部設為：自動網頁</option><option value="manual">全部設為：安全手動</option><option value="api">全部設為：官方 API</option></select></label>
+<label class="check"><input id="reuseChats" type="checkbox">沿用同一個 AI 對話框（只傳新訊息）</label>
+<button id="resetChats" class="secondary" type="button">重置 AI 對話分頁（改開新對話）</button>
+<p id="chatSessionHint" class="muted">目前尚未綁定官方對話分頁。</p>
+<p class="muted">「安全手動」零腳本注入；「官方 API」直連官方介面。</p>
+</div>
+</details>
 <details id="apiSettings" class="api-settings">
 <summary>官方 API 設定（本機儲存）</summary>
 <p class="muted">金鑰僅儲存在這台瀏覽器，匯出備份時不會包含金鑰。</p>
@@ -106,22 +127,14 @@
 </div>
 <div id="extraApiGroups"></div>
 </details>
-<label>討論方式<select id="flow"><option value="relay">依序接話</option><option value="return">依序接話，最後回到第一位</option><option value="independent">同題各答</option></select></label>
-<label>接話輪數<select id="rounds"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
-<label>回答篇幅<select id="replyLength"><option value="concise">精簡重點（約 300 字內）</option><option value="standard">標準分析（約 600 字內）</option><option value="detailed">深入詳述（不限字數）</option></select></label>
-<label class="check"><input id="reuseChats" type="checkbox">沿用同一個 AI 對話框（只傳新訊息）</label>
-<button id="resetChats" class="secondary" type="button">重置 AI 對話分頁（改開新對話）</button>
-<p id="chatSessionHint" class="muted">目前尚未綁定官方對話分頁。</p>
-<p id="orderHint" class="muted">目前順序：ChatGPT → Claude → Gemini。可拖曳或使用 ↑↓ 調整順序。</p>
-<hr>
-<h2>專案背景</h2>
-<label class="sr-only" for="memory">專案背景</label>
-<textarea id="memory" rows="4" placeholder="共同背景、設定與限制"></textarea>
-<h2>決策備註</h2>
-<label class="sr-only" for="decision">決策備註</label>
-<textarea id="decision" rows="3" placeholder="已決定的方向"></textarea>
+<details id="memorySettings" class="panel-group" open>
+<summary>專案背景與決策備註</summary>
+<div class="panel-group-body">
+<label>專案背景<textarea id="memory" rows="3" placeholder="共同背景、設定與限制"></textarea></label>
+<label>決策備註<textarea id="decision" rows="3" placeholder="已決定的方向"></textarea></label>
 <label class="check"><input id="locked" type="checkbox">鎖定備註</label>
-<p class="muted">「安全手動」模式不會對該 AI 分頁注入任何腳本；「官方 API」模式則直接連線官方 API，均無網頁自動化風險。</p>
+</div>
+</details>
 <a href="setup.html">安裝與使用說明</a>
 </aside>
 </div>
@@ -142,6 +155,6 @@
 <button id="roomMenuRename" class="room-menu-item" type="button" role="menuitem">✏️ 重新命名</button>
 <button id="roomMenuDelete" class="room-menu-item danger" type="button" role="menuitem">🗑️ 刪除討論室</button>
 </div>
-<script src="app.js?v=0.8.0"></script>
+<script src="app.js?v=0.8.1"></script>
 </body>
 </html>

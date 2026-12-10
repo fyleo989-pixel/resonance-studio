@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "共鳴 Web 連接器",
-  "version": "0.8.0",
-  "description": "將共鳴網站的回合、網頁內容、檔案與圖片送至 ChatGPT、Claude、Gemini、Grok、DeepSeek、Perplexity、Copilot、Qwen、Kimi、Mistral 及自訂 AI 網頁，並收回回答與圖片。",
+  "version": "0.8.1",
+  "description": "將共鳴網站的回合、網頁內容、檔案與圖片送至 ChatGPT、Claude、Gemini、Google AI Studio、Grok、DeepSeek、Perplexity、Copilot、Qwen、Kimi、Mistral 及自訂 AI 網頁，並收回回答與圖片。",
   "permissions": [
     "storage",
     "scripting",
@@ -12,6 +12,7 @@
     "https://chatgpt.com/*",
     "https://claude.ai/*",
     "https://gemini.google.com/*",
+    "https://aistudio.google.com/*",
     "https://grok.com/*",
     "https://chat.deepseek.com/*",
     "https://www.perplexity.ai/*",
