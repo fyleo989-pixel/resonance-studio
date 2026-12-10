@@ -104,7 +104,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.8.2', steps: localDiagnostics, connector: result.entries
+      website: '0.8.3', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -480,10 +480,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.8.1') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.8.1 以支援 Google AI Studio 與 11 大主流 AI）';
+    if (connection && compareVersion(connectorVersion, '0.8.3') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.8.3 修復 Gemini／Claude 傳遞 txt 檔）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.8.1';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.8.3';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -1592,11 +1592,11 @@ function formatClockTime(ts) {
 
 function buildFileFallbackText(files) {
   if (!Array.isArray(files) || !files.length) return '';
-  let remaining = 12000;
+  let remaining = 28000;
   const blocks = [];
   for (const f of files) {
     if (!f?.textContent || remaining <= 200) continue;
-    const take = Math.min(6000, remaining);
+    const take = Math.min(18000, remaining);
     const excerpt = f.textContent.slice(0, take);
     remaining -= excerpt.length;
     const stamp = formatClockTime(f.attachedAt || f.lastModified);
@@ -2162,9 +2162,22 @@ async function processRun() {
           run.filesSent[turn.ai] = true;
         }
         turn.stage = result.state === 'sent' ? 'sent' : 'sending';
+        const attachDiag = result.diagnostic?.attach;
         save();
+        if (attachDiag && uploadableFiles.length) {
+          if (attachDiag.uploaded) {
+            status(turn.ai + ' 已附上 ' + uploadableFiles.length + ' 個檔案（' + attachDiag.method + '），等待回答…');
+          } else if (attachDiag.usedTextFallback) {
+            status(turn.ai + ' 未偵測到附檔預覽，已改將檔案正文併入提示詞送出，等待回答…');
+          } else {
+            status(turn.ai + ' 已交給連接器，等待回答…');
+          }
+        } else {
+          status(turn.ai + ' 已交給連接器，等待回答…');
+        }
+      } else {
+        status(turn.ai + ' 已交給連接器，等待回答…');
       }
-      status(turn.ai + ' 已交給連接器，等待回答…');
       const deadline = Date.now() + 15 * 60 * 1000;
       while (active() && Date.now() < deadline) {
         const result = await rpc('poll', {ai: turn.ai, workspace: run.workspace, job: turn.job});

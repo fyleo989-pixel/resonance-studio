@@ -1649,12 +1649,23 @@ export async function runPageAction(m) {
   }
 
   function composerAttachmentScope(input) {
-    // 優先鎖定完整輸入區外殼（Gemini 的附件預覽位於 input-area-v2 / input-container，在 rich-textarea 外面！）
-    const outer = input?.closest?.('input-area-v2, input-container, .input-area-container, form, fieldset');
-    if (outer) return outer;
+    // 優先鎖定完整輸入區外殼（Gemini 的附件預覽在 input-area-v2；Claude 在 fieldset 或 chat-input-grid-container）
+    const outer = input?.closest?.('input-area-v2, input-container, .input-area-container, [data-testid="chat-input-grid-container"], form, fieldset');
+    if (outer) {
+      // 若 fieldset 外層還有緊鄰的附件列容器（且不含歷史對話），再往外看 1 層確保能偵測到上方檔案預覽卡片
+      const p = outer.parentElement;
+      if (p && p !== document.body && p.tagName !== 'MAIN' &&
+          !queryIn(p, '[data-testid="user-message"], [data-message-author-role], user-query, article').length) {
+        return p;
+      }
+      return outer;
+    }
     let cur = input;
     for (let i = 0; i < 6 && cur?.parentElement && cur.parentElement !== document.body && cur.parentElement.tagName !== 'MAIN'; i++) {
-      cur = cur.parentElement;
+      const next = cur.parentElement;
+      // 絕不爬升進包含歷史對話的容器，避免把過去提過的檔名誤判成新附件！
+      if (queryIn(next, '[data-testid="user-message"], [data-message-author-role], user-query, article').length) break;
+      cur = next;
     }
     return cur || document;
   }
@@ -1667,7 +1678,10 @@ export async function runPageAction(m) {
       'file-preview',
       'uploader-file-preview',
       'uploader-file-preview-container',
+      '[data-testid="file-thumbnail"]',
+      '[data-testid*="pasted" i]',
       '[data-testid*="attachment" i]',
+      '[data-testid*="file-preview" i]',
       '[data-testid*="file" i]',
       '[data-test-id*="file" i]',
       '[class*="attachment" i]',
@@ -1679,18 +1693,36 @@ export async function runPageAction(m) {
       'button[aria-label*="刪除"]'
     ].join(', ');
     let count = queryIn(scope, selector).filter(el => visible(el) && el.tagName !== 'INPUT').length;
-    // 備援核對：若剛上傳的檔名已出現在輸入區內（不含編輯框本身文字），也算已成功附加，避免不同版型造成重複觸發
+    // 備援核對：精準計算檔名在輸入區（扣除編輯框本身）出現次數，並於 beforeCount 與 afterCount 使用完全相同基準，避免誤判
     if (Array.isArray(expectedNames) && expectedNames.length) {
       const scopeText = normal(scope.innerText || scope.textContent || '');
       const editorText = normal(inputText(input));
+      const nonEditorText = editorText && scopeText.includes(editorText)
+        ? scopeText.replace(editorText, '')
+        : scopeText;
       for (const name of expectedNames) {
         const cleanName = normal(name);
-        if (cleanName && scopeText.includes(cleanName) && !editorText.includes(cleanName)) {
-          count = Math.max(count, 1);
+        if (!cleanName) continue;
+        let idx = 0;
+        let hits = 0;
+        while ((idx = nonEditorText.indexOf(cleanName, idx)) !== -1) {
+          hits++;
+          idx += cleanName.length;
         }
+        count += hits;
       }
     }
     return count;
+  }
+
+  async function waitForAttachmentReady(input, maxMs = 2800) {
+    const scope = composerAttachmentScope(input);
+    const deadline = Date.now() + maxMs;
+    while (Date.now() < deadline) {
+      const busy = queryIn(scope, '[aria-busy="true"], [role="progressbar"], mat-progress-spinner, .loading-spinner').some(visible);
+      if (!busy) return;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
   }
 
   async function waitForAttachmentIncrease(input, beforeCount, expectedNames, maxMs = 1400) {
@@ -1753,7 +1785,7 @@ export async function runPageAction(m) {
     if (!Array.isArray(images) || !images.length) return;
     const files = images.map(dataUrlToFile);
     const names = files.map(f => f.name);
-    const beforeCount = countAttachmentPreviews(input);
+    const beforeCount = countAttachmentPreviews(input, names);
     const dt = new DataTransfer();
     for (const file of files) dt.items.add(file);
 
@@ -1775,14 +1807,16 @@ export async function runPageAction(m) {
         if (afterCount > beforeCount) break;
       }
     }
-    await new Promise(resolve => setTimeout(resolve, 600));
+    await waitForAttachmentReady(input, 2000);
+    await new Promise(resolve => setTimeout(resolve, 400));
   }
 
   async function attachFiles(input, rawFiles) {
     if (!Array.isArray(rawFiles) || !rawFiles.length) return {uploaded: true, method: 'none'};
     const files = rawFiles.map(dataUrlToFile);
     const names = files.map(f => f.name);
-    const beforeCount = countAttachmentPreviews(input);
+    // 重要：beforeCount 與 afterCount 必須使用完全相同的 expectedNames 基準，杜絕舊對話檔名造成的假陽性誤判！
+    const beforeCount = countAttachmentPreviews(input, names);
     const candidates = findFileInputs(input, true);
     let method = 'none';
     let afterCount = beforeCount;
@@ -1791,27 +1825,31 @@ export async function runPageAction(m) {
     for (const targetInput of candidates) {
       if (!injectIntoFileInput(targetInput, files)) continue;
       method = 'file-input';
-      afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1400);
+      afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1500);
       if (afterCount > beforeCount) break;
     }
 
-    // 方式 2（備援）：若找不到 input 或尚未看到新預覽，模擬拖放到輸入框（事件會自動冒泡至外層輸入區，不重複對父子容器各丟一次）
+    // 方式 2（備援）：依序對輸入區外殼（Gemini 的 input-area-v2 / Claude 的 fieldset）→ 輸入框 → 文件主體單點試探拖放；
+    // 每次試探後立刻檢查預覽數是否增加，一成功就 break，確保 Gemini/Claude 真正掛上檔案且絕不重複多份！
     if (afterCount <= beforeCount) {
-      const dropTarget = input || composerAttachmentScope(input);
-      if (dropTarget) {
+      const scope = composerAttachmentScope(input);
+      const dropTargets = [scope, input, document.querySelector('main') || document.body]
+        .filter((el, idx, arr) => el && arr.indexOf(el) === idx);
+      for (const dropTarget of dropTargets) {
         const dtDrop = new DataTransfer();
         for (const file of files) dtDrop.items.add(file);
         try {
           dropTarget.dispatchEvent(new DragEvent('dragenter', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
           dropTarget.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
           dropTarget.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dtDrop}));
-          method = 'drop';
+          method = dropTarget === scope ? 'drop-scope' : (dropTarget === input ? 'drop-input' : 'drop-main');
         } catch {}
-        afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1400);
+        afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1500);
+        if (afterCount > beforeCount) break;
       }
     }
 
-    // 方式 3（備援）：前兩種皆未見預覽才模擬剪貼簿貼上
+    // 方式 3（備援）：前兩種皆未見預覽才模擬剪貼簿貼上（Claude ProseMirror 支援貼上純文字檔為附件卡）
     if (afterCount <= beforeCount) {
       input.focus();
       const dtPaste = new DataTransfer();
@@ -1820,10 +1858,13 @@ export async function runPageAction(m) {
         input.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dtPaste}));
         method = 'paste';
       } catch {}
-      afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1200);
+      afterCount = await waitForAttachmentIncrease(input, beforeCount, names, 1400);
     }
 
-    await new Promise(resolve => setTimeout(resolve, 600));
+    if (afterCount > beforeCount) {
+      await waitForAttachmentReady(input, 2800);
+    }
+    await new Promise(resolve => setTimeout(resolve, 450));
     afterCount = countAttachmentPreviews(input, names);
     return {
       uploaded: afterCount > beforeCount,
