@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.7.7">
+<link rel="stylesheet" href="style.css?v=0.8.0">
 </head>
 <body>
 <div class="layout">
@@ -18,9 +18,9 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.7.7" download>下載 Edge 連接器 v0.7.7</a>
+<a href="connector.zip?v=0.8.0" download>下載 Edge 連接器 v0.8.0</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.7.7</small>
+<small>共鳴 Web · v0.8.0</small>
 </div>
 </aside>
 <main>
@@ -76,6 +76,15 @@
 <aside id="panel" class="right">
 <h2>討論設定</h2>
 <div id="participants"></div>
+<details id="customAiBox" class="custom-ai-box">
+<summary>＋ 新增其他 AI 網站</summary>
+<p class="muted">可自由加入 Poe、Meta AI、NotebookLM 或本機 WebUI，連接器會以通用模式自動偵測，也隨時可切安全手動。</p>
+<div class="custom-ai-form">
+<input id="customAiName" type="text" maxlength="40" placeholder="AI 名稱，例如 Poe">
+<input id="customAiUrl" type="url" placeholder="網址，例如 https://poe.com/">
+<button id="addCustomAi" class="secondary" type="button">加入討論清單</button>
+</div>
+</details>
 <label>快速套用模式<select id="mode"><option value="mixed">各 AI 個別設定（混合）</option><option value="auto">全部設為：自動網頁</option><option value="manual">全部設為：安全手動</option><option value="api">全部設為：官方 API</option></select></label>
 <details id="apiSettings" class="api-settings">
 <summary>官方 API 設定（本機儲存）</summary>
@@ -95,6 +104,7 @@
 <input id="apiKey_Gemini" type="password" autocomplete="off" placeholder="AIza...">
 <input id="apiModel_Gemini" type="text" placeholder="模型，例如 gemini-2.5-pro">
 </div>
+<div id="extraApiGroups"></div>
 </details>
 <label>討論方式<select id="flow"><option value="relay">依序接話</option><option value="return">依序接話，最後回到第一位</option><option value="independent">同題各答</option></select></label>
 <label>接話輪數<select id="rounds"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
@@ -132,6 +142,6 @@
 <button id="roomMenuRename" class="room-menu-item" type="button" role="menuitem">✏️ 重新命名</button>
 <button id="roomMenuDelete" class="room-menu-item danger" type="button" role="menuitem">🗑️ 刪除討論室</button>
 </div>
-<script src="app.js?v=0.7.7"></script>
+<script src="app.js?v=0.8.0"></script>
 </body>
 </html>

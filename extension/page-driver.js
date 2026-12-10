@@ -179,10 +179,367 @@ export async function runPageAction(m) {
       ],
       conversation: /^(?:\/u\/\d+)?\/(?:app|gem\/[^/]+)\/[\w-]+$/,
       landing: /^(?:\/u\/\d+)?\/(?:app|gem\/[^/]+)?\/?$/
+    },
+    'grok.com': {
+      composer: [
+        '.ProseMirror[contenteditable="true"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'textarea[aria-label*="Ask" i]',
+        'textarea[placeholder*="Ask" i]',
+        'textarea[placeholder*="Grok" i]',
+        'form textarea',
+        'main [contenteditable="true"]',
+        'main textarea',
+        'textarea'
+      ],
+      user: [
+        '[data-testid*="user-message" i]',
+        '[class*="user-message" i]',
+        '[data-author="user"]'
+      ],
+      answers: [
+        '[class*="response-content-markdown"]',
+        '[data-testid*="assistant-message" i]',
+        '.message-bubble',
+        '.markdown',
+        '.prose'
+      ],
+      send: [
+        'button[type="submit"]',
+        'button[aria-label*="Submit" i]',
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="傳送"]',
+        'button[aria-label*="送出"]',
+        'button[aria-label*="发送"]'
+      ],
+      stop: [
+        'button[aria-label*="Stop" i]',
+        'button[aria-label*="停止"]'
+      ],
+      streaming: ['[data-is-streaming="true"]', '[aria-busy="true"]'],
+      complete: [
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="复制"]',
+        'button[aria-label*="Regenerate" i]',
+        'button[aria-label*="重新產生"]'
+      ],
+      conversation: /^\/(?:c|chat)\/[\w-]+/,
+      landing: /^\/?$/
+    },
+    'chat.deepseek.com': {
+      composer: [
+        'textarea#chat-input',
+        'textarea[placeholder*="DeepSeek" i]',
+        'textarea[placeholder*="訊息"]',
+        'textarea[placeholder*="消息"]',
+        'textarea[placeholder*="Message" i]',
+        'main textarea',
+        'textarea'
+      ],
+      user: [
+        '[class*="fbb737a4"]',
+        '[data-testid*="user" i]',
+        '[class*="user-message" i]'
+      ],
+      answers: [
+        '.ds-markdown--block',
+        '.ds-markdown',
+        '[class*="ds-message"] .ds-markdown',
+        '.markdown',
+        '.prose'
+      ],
+      send: [
+        'div[role="button"][aria-disabled="false"]',
+        'button[type="submit"]',
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="傳送"]',
+        'button[aria-label*="发送"]'
+      ],
+      stop: [
+        'button[aria-label*="Stop" i]',
+        'button[aria-label*="停止"]'
+      ],
+      streaming: ['[aria-busy="true"]'],
+      complete: [
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="复制"]',
+        'button[aria-label*="Regenerate" i]'
+      ],
+      conversation: /^\/a\/chat\/s\/[\w-]+/,
+      landing: /^\/(?:a\/chat)?\/?$/
+    },
+    'www.perplexity.ai': {
+      composer: [
+        '#ask-input',
+        'div[contenteditable="true"][role="textbox"]',
+        'textarea[placeholder*="Ask" i]',
+        'textarea[placeholder*="詢問"]',
+        'textarea[placeholder*="問"]',
+        'textarea[placeholder*="Follow" i]',
+        'main [contenteditable="true"]',
+        'main textarea',
+        'textarea'
+      ],
+      user: [
+        'h1',
+        '[data-testid*="query" i]',
+        '[class*="query-text" i]'
+      ],
+      answers: [
+        '[id^="markdown-content"]',
+        '.prose',
+        '.markdown',
+        '[class*="prose"]'
+      ],
+      send: [
+        'button[aria-label="Submit"]',
+        'button[aria-label*="Submit" i]',
+        'button[aria-label*="Send" i]',
+        'button[data-testid="submit-button"]',
+        'button[type="submit"]'
+      ],
+      stop: [
+        'button[aria-label*="Stop" i]',
+        'button[aria-label*="停止"]'
+      ],
+      streaming: ['[aria-busy="true"]'],
+      complete: [
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="Rewrite" i]',
+        'button[aria-label*="Share" i]'
+      ],
+      conversation: /^\/search\/.+/,
+      landing: /^\/?$/
+    },
+    'copilot.microsoft.com': {
+      composer: [
+        '#userInput',
+        'textarea[name="searchbox"]',
+        'textarea[placeholder*="Copilot" i]',
+        'textarea[aria-label*="Copilot" i]',
+        'div[contenteditable="true"][role="textbox"]',
+        'main textarea',
+        'textarea'
+      ],
+      user: [
+        '[data-content="user-message"]',
+        '[data-testid="user-message"]',
+        '[class*="user-message" i]'
+      ],
+      answers: [
+        '[data-content="ai-message"]',
+        '[data-testid="ai-message"]',
+        '[class*="ai-message" i]',
+        '.prose',
+        '.markdown'
+      ],
+      send: [
+        'button[data-testid="submit-button"]',
+        'button[aria-label*="Submit" i]',
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="傳送"]',
+        'button[aria-label*="送出"]',
+        'button[type="submit"]'
+      ],
+      stop: [
+        'button[aria-label*="Stop" i]',
+        'button[aria-label*="停止"]'
+      ],
+      streaming: ['[aria-busy="true"]'],
+      complete: [
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="复制"]',
+        'button[data-testid*="copy" i]'
+      ],
+      conversation: /^\/chats\/[\w-]+/,
+      landing: /^\/(?:chats)?\/?$/
+    },
+    'chat.qwen.ai': {
+      composer: [
+        '#chat-input',
+        'textarea[placeholder*="Qwen" i]',
+        'textarea[placeholder*="幫"]',
+        'textarea[placeholder*="帮"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'main [contenteditable="true"]',
+        'main textarea',
+        'textarea'
+      ],
+      user: [
+        '[class*="user-message" i]',
+        '[data-role="user"]'
+      ],
+      answers: [
+        '.response-message-content',
+        '.markdown-body',
+        '.markdown',
+        '.prose'
+      ],
+      send: [
+        'button#send-message-button',
+        'button[type="submit"]',
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="傳送"]',
+        'button[aria-label*="发送"]'
+      ],
+      stop: [
+        'button[aria-label*="Stop" i]',
+        'button[aria-label*="停止"]'
+      ],
+      streaming: ['[aria-busy="true"]'],
+      complete: [
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="复制"]',
+        'button[aria-label*="Regenerate" i]'
+      ],
+      conversation: /^\/c\/[\w-]+/,
+      landing: /^\/?$/
+    },
+    'www.kimi.com': {
+      composer: [
+        '.chat-input-editor[contenteditable="true"]',
+        'div[data-lexical-editor="true"][contenteditable="true"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'main [contenteditable="true"]',
+        'main textarea',
+        'textarea'
+      ],
+      user: [
+        '[class*="chat-content-item-user"]',
+        '[class*="user-message" i]'
+      ],
+      answers: [
+        '[class*="chat-content-item-assistant"] .markdown',
+        '.segment-content-box',
+        '.markdown-body',
+        '.markdown',
+        '.prose'
+      ],
+      send: [
+        '.send-button',
+        'button[class*="send-button"]',
+        'div[class*="send-button"]',
+        'button[aria-label*="發送"]',
+        'button[aria-label*="发送"]',
+        'button[aria-label*="Send" i]',
+        'button[type="submit"]'
+      ],
+      stop: [
+        'button[aria-label*="Stop" i]',
+        'button[aria-label*="停止"]',
+        '[class*="stop-button" i]'
+      ],
+      streaming: ['[aria-busy="true"]'],
+      complete: [
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="复制"]'
+      ],
+      conversation: /^\/chat\/[\w-]+/,
+      landing: /^\/?$/
+    },
+    'chat.mistral.ai': {
+      composer: [
+        '.ProseMirror[contenteditable="true"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'textarea[placeholder*="Ask" i]',
+        'textarea[placeholder*="Mistral" i]',
+        'form textarea',
+        'main [contenteditable="true"]',
+        'main textarea',
+        'textarea'
+      ],
+      user: [
+        '[data-message-author-role="user"]',
+        '[data-testid*="user-message" i]'
+      ],
+      answers: [
+        '[data-message-author-role="assistant"]',
+        '.prose',
+        '.markdown'
+      ],
+      send: [
+        'button[type="submit"]',
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="Submit" i]',
+        'button[aria-label*="傳送"]'
+      ],
+      stop: [
+        'button[aria-label*="Stop" i]',
+        'button[aria-label*="停止"]'
+      ],
+      streaming: ['[data-is-streaming="true"]', '[aria-busy="true"]'],
+      complete: [
+        'button[aria-label*="Copy" i]',
+        'button[aria-label*="複製"]',
+        'button[aria-label*="Regenerate" i]'
+      ],
+      conversation: /^\/chat\/[\w-]+/,
+      landing: /^\/(?:chat)?\/?$/
     }
   };
+  // 別名網域共用設定
+  configuration['perplexity.ai'] = configuration['www.perplexity.ai'];
+  configuration['kimi.com'] = configuration['www.kimi.com'];
+  configuration['kimi.moonshot.cn'] = configuration['www.kimi.com'];
 
-  const config = configuration[host];
+  // 通用智慧偵測設定：支援使用者自由新增的其他網頁版 AI
+  const genericConfig = {
+    composer: [
+      '.ProseMirror[contenteditable="true"]',
+      'div[contenteditable="true"][role="textbox"]',
+      'form [contenteditable="true"]',
+      'main [contenteditable="true"]',
+      'form textarea',
+      'main textarea',
+      '[contenteditable="true"]',
+      'textarea'
+    ],
+    user: [
+      '[data-message-author-role="user"]',
+      '[data-testid*="user-message" i]',
+      '[class*="user-message" i]'
+    ],
+    answers: [
+      '[data-message-author-role="assistant"]',
+      '[data-testid*="assistant-message" i]',
+      '.markdown-body',
+      '.markdown',
+      '.prose'
+    ],
+    send: [
+      'button[data-testid*="send" i]',
+      'button[data-testid*="submit" i]',
+      'button[type="submit"]',
+      'button[aria-label*="Send" i]',
+      'button[aria-label*="Submit" i]',
+      'button[aria-label*="傳送"]',
+      'button[aria-label*="送出"]',
+      'button[aria-label*="發送"]',
+      'button[aria-label*="发送"]'
+    ],
+    stop: [
+      'button[aria-label*="Stop" i]',
+      'button[aria-label*="停止"]',
+      'button[data-testid*="stop" i]'
+    ],
+    streaming: ['[data-is-streaming="true"]', '[aria-busy="true"]'],
+    complete: [
+      'button[aria-label*="Copy" i]',
+      'button[aria-label*="複製"]',
+      'button[aria-label*="复制"]',
+      'button[data-testid*="copy" i]'
+    ],
+    conversation: /^\/.+/,
+    landing: /^\/?$/
+  };
+
+  const config = configuration[host] || (m?.allowGeneric ? genericConfig : null);
   if (!config) return {origin: location.origin, error: '目前位於不支援的網站'};
 
   const normal = text => (text || '').replace(/[\s\u200b]+/g, '');
@@ -609,8 +966,8 @@ export async function runPageAction(m) {
   function isDisclaimerText(str) {
     const t = String(str || '').replace(/\s+/g, ' ').trim();
     if (!t) return false;
-    // 單純只有頁尾免責聲明或系統提示（例如 ChatGPT / Gemini / Claude 頁尾字樣），絕不可當成 AI 回答
-    if (t.length <= 140 && /^(?:ChatGPT\s*(?:可能會出錯|可能会出错|can make mistakes)[\s\S]*|Gemini\s*(?:可能會顯示不準確|可能会显示不准确|can make mistakes)[\s\S]*|Claude\s*(?:可能會出錯|可能会出错|can make mistakes|is AI and can make mistakes)[\s\S]*|請查證重要資訊\.?|请核查重要信息\.?|Check important info\.?)$/i.test(t)) {
+    // 單純只有頁尾免責聲明或系統提示（例如各大 AI 平台頁尾字樣），絕不可當成 AI 回答
+    if (t.length <= 160 && /^(?:(?:ChatGPT|Gemini|Claude|Grok|DeepSeek|Perplexity|Copilot|Qwen|Kimi|Mistral|Le Chat)\s*(?:可能會出錯|可能会出错|可能會顯示不準確|可能会显示不准确|can make mistakes|is AI and can make mistakes|生成的內容|生成的内容)[\s\S]*|請查證重要資訊\.?|请核查重要信息\.?|Check important info\.?|內容由\s*AI\s*生成[\s\S]*|内容由\s*AI\s*生成[\s\S]*)$/i.test(t)) {
       return true;
     }
     return false;
@@ -861,8 +1218,8 @@ export async function runPageAction(m) {
 
   function extractText(el) {
     if (!el) return '';
-    // 若容器內有專屬 markdown 回答區塊（例如 ChatGPT / Claude / Gemini 的正文區），優先轉為標準 Markdown 保留表格與格式
-    const allMarkdowns = queryIn(el, '.markdown, .prose, .standard-markdown, message-content').filter(visible);
+    // 若容器內有專屬 markdown 回答區塊（例如各大 AI 的正文區），優先轉為標準 Markdown 保留表格與格式
+    const allMarkdowns = queryIn(el, '.markdown, .markdown-body, .ds-markdown, .prose, .standard-markdown, .response-message-content, .segment-content-box, [class*="response-content-markdown"], message-content').filter(visible);
     const markdowns = allMarkdowns.filter(node =>
       !allMarkdowns.some(other => other !== node && containsCrossingShadow(other, node))
     );
@@ -1666,8 +2023,9 @@ export async function runPageAction(m) {
         'chatgpt.com': /^\/(?:share|auth|pricing|admin|settings|codex|sora|library|apps)(?:\/|$)/i,
         'gemini.google.com': /^(?:\/u\/\d+)?\/(?:share|faq|updates|extensions|settings|saved-info|gems\/view)(?:\/|$)/i
       };
+      const defaultNonChatRe = /^\/(?:share|login|signin|signup|auth|oauth|pricing|settings|account|privacy|terms|download|docs|logout)(?:\/|$)/i;
       const rawPath = location.pathname || '/';
-      const nonChatPage = Boolean(!found.element && nonChatPatterns[host]?.test(rawPath));
+      const nonChatPage = Boolean(!found.element && (nonChatPatterns[host] || defaultNonChatRe).test(rawPath));
       let diagnostic;
       if (!found.element) {
         const editables = query('textarea, [contenteditable], [role="textbox"]')

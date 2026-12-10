@@ -10,6 +10,13 @@
 .message.ai-chatgpt{--ai-color:#10a37f}
 .message.ai-claude{--ai-color:#d97757}
 .message.ai-gemini{--ai-color:#6c8cff}
+.message.ai-grok{--ai-color:#9aa5b1}
+.message.ai-deepseek{--ai-color:#4d6bfe}
+.message.ai-perplexity{--ai-color:#20b2aa}
+.message.ai-copilot{--ai-color:#2563eb}
+.message.ai-qwen{--ai-color:#8b5cf6}
+.message.ai-kimi{--ai-color:#0ea5e9}
+.message.ai-mistral{--ai-color:#f59e0b}
 .message.ai-user{--ai-color:var(--accent)}
 .speaker-pin{position:sticky;top:14px;flex:none;width:66px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 4px;border-radius:11px;background:var(--panel);border:1px solid var(--line);color:inherit;cursor:pointer;text-align:center;transition:border-color .15s,transform .15s,background .15s}
 .speaker-pin:hover{border-color:var(--ai-color);background:var(--input);transform:translateY(-1px)}
@@ -143,5 +150,20 @@
 .room-menu-item:hover:not(:disabled){background:var(--input);color:var(--accent)}
 .room-menu-item.danger:hover:not(:disabled){color:#ff7b7b}
 @media(max-width:580px){.room-group-label{display:none}.room-row{flex:none;max-width:150px}}
+
+/* v0.8.0：更多主流 AI 折疊清單與自訂 AI 網站 */
+.more-ais,.custom-ai-box{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:color-mix(in srgb,var(--input) 30%,transparent)}
+.more-ais{margin-top:4px}
+.more-ais summary,.custom-ai-box summary{cursor:pointer;font-size:12.5px;font-weight:600;user-select:none}
+.more-ai-list{display:grid;gap:5px;margin-top:8px}
+.more-ai-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 6px;border-radius:7px;background:color-mix(in srgb,var(--input) 50%,transparent)}
+.more-ai-item label{display:flex;align-items:center;gap:6px;font-size:12.5px;min-width:0;cursor:pointer;flex:1}
+.more-ai-item .mini-btn{padding:2px 6px;font-size:11px;flex:none}
+.more-ai-tag{font-size:10px;color:var(--muted);padding:1px 5px;border-radius:4px;border:1px solid var(--line);flex:none}
+.custom-ai-box p{margin:6px 0 8px;font-size:11px}
+.custom-ai-form{display:grid;gap:6px}
+.custom-ai-form input{font:inherit;font-size:12px;color:inherit;background:var(--input);border:1px solid var(--line);border-radius:7px;padding:6px 8px;width:100%;outline:none}
+.custom-ai-form input:focus{border-color:var(--accent)}
+.custom-ai-form button{font-size:12px;padding:7px 10px}
 
 

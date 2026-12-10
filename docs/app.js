@@ -1,30 +1,89 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const providers = ['ChatGPT', 'Claude', 'Gemini'];
+const defaultParticipants = ['ChatGPT', 'Claude', 'Gemini'];
+const builtinProviders = ['ChatGPT', 'Claude', 'Gemini', 'Grok', 'DeepSeek', 'Perplexity', 'Copilot', 'Qwen', 'Kimi', 'Mistral'];
 const officialUrls = {
   ChatGPT: 'https://chatgpt.com/',
   Claude: 'https://claude.ai/new',
-  Gemini: 'https://gemini.google.com/app'
+  Gemini: 'https://gemini.google.com/app',
+  Grok: 'https://grok.com/',
+  DeepSeek: 'https://chat.deepseek.com/',
+  Perplexity: 'https://www.perplexity.ai/',
+  Copilot: 'https://copilot.microsoft.com/',
+  Qwen: 'https://chat.qwen.ai/',
+  Kimi: 'https://www.kimi.com/',
+  Mistral: 'https://chat.mistral.ai/'
 };
 const defaultModels = {
   ChatGPT: 'gpt-4o',
   Claude: 'claude-sonnet-4-5',
-  Gemini: 'gemini-2.5-pro'
+  Gemini: 'gemini-2.5-pro',
+  Grok: 'grok-3',
+  DeepSeek: 'deepseek-chat',
+  Perplexity: 'sonar',
+  Copilot: '',
+  Qwen: 'qwen-plus',
+  Kimi: 'moonshot-v1-8k',
+  Mistral: 'mistral-large-latest'
+};
+const apiHints = {
+  Grok: {label: 'Grok（xAI）', placeholder: 'xai-...'},
+  DeepSeek: {label: 'DeepSeek', placeholder: 'sk-...'},
+  Perplexity: {label: 'Perplexity', placeholder: 'pplx-...'},
+  Qwen: {label: 'Qwen（DashScope）', placeholder: 'sk-...'},
+  Kimi: {label: 'Kimi（Moonshot）', placeholder: 'sk-...'},
+  Mistral: {label: 'Mistral', placeholder: '...'}
 };
 const speakerStyles = {
   ChatGPT: {badge: 'GPT', cls: 'ai-chatgpt'},
   Claude: {badge: 'CL', cls: 'ai-claude'},
   Gemini: {badge: '✦', cls: 'ai-gemini'},
+  Grok: {badge: 'GK', cls: 'ai-grok'},
+  DeepSeek: {badge: 'DS', cls: 'ai-deepseek'},
+  Perplexity: {badge: 'PX', cls: 'ai-perplexity'},
+  Copilot: {badge: 'CP', cls: 'ai-copilot'},
+  Qwen: {badge: 'QW', cls: 'ai-qwen'},
+  Kimi: {badge: 'KM', cls: 'ai-kimi'},
+  Mistral: {badge: 'MS', cls: 'ai-mistral'},
   '你': {badge: '你', cls: 'ai-user'}
 };
 const key = 'resonance-pages-v1';
 const apiStorageKey = 'resonance-api-config-v1';
+const customAiStorageKey = 'resonance-custom-ais-v1';
 const pending = new Map();
 const MAX_CONTEXT_CHARS = 12000;
 const MAX_SINGLE_MSG_CHARS = 2400;
 const MAX_TOTAL_URL_CHARS = 6000;
 const MAX_SINGLE_URL_CHARS = 3000;
+
+let customAis = [];
+try {
+  const savedCustom = JSON.parse(localStorage.getItem(customAiStorageKey));
+  if (Array.isArray(savedCustom)) {
+    customAis = savedCustom
+      .filter(item => item && typeof item.name === 'string' && typeof item.url === 'string')
+      .map(item => ({name: item.name.trim().slice(0, 40), url: item.url.trim()}))
+      .filter(item => item.name && item.url && !builtinProviders.includes(item.name));
+  }
+} catch {}
+function saveCustomAis() {
+  try { localStorage.setItem(customAiStorageKey, JSON.stringify(customAis)); } catch {}
+}
+function allProviders() {
+  return [...builtinProviders, ...customAis.map(x => x.name)];
+}
+function isCustomAi(ai) {
+  return !builtinProviders.includes(ai);
+}
+function getOfficialUrl(ai) {
+  if (officialUrls[ai]) return officialUrls[ai];
+  const found = customAis.find(x => x.name === ai);
+  return found ? found.url : '';
+}
+function supportsOfficialApi(ai) {
+  return ['ChatGPT', 'Claude', 'Gemini', 'Grok', 'DeepSeek', 'Perplexity', 'Qwen', 'Kimi', 'Mistral'].includes(ai);
+}
 
 let localDiagnostics = [];
 try {
@@ -41,28 +100,31 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.7.7', steps: localDiagnostics, connector: result.entries
+      website: '0.8.0', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
   }
 }
 
-let apiConfig = {
-  ChatGPT: {apiKey: '', model: defaultModels.ChatGPT},
-  Claude: {apiKey: '', model: defaultModels.Claude},
-  Gemini: {apiKey: '', model: defaultModels.Gemini}
-};
+let apiConfig = {};
+for (const ai of builtinProviders) {
+  apiConfig[ai] = {apiKey: '', model: defaultModels[ai] || ''};
+}
+function ensureApiConfig(ai) {
+  if (!apiConfig[ai]) apiConfig[ai] = {apiKey: '', model: defaultModels[ai] || ''};
+  return apiConfig[ai];
+}
 try {
   const savedApi = JSON.parse(localStorage.getItem(apiStorageKey));
   if (savedApi && typeof savedApi === 'object') {
-    for (const ai of providers) {
+    for (const ai of allProviders()) {
       if (savedApi[ai] && typeof savedApi[ai] === 'object') {
         apiConfig[ai] = {
           apiKey: typeof savedApi[ai].apiKey === 'string' ? savedApi[ai].apiKey : '',
           model: typeof savedApi[ai].model === 'string' && savedApi[ai].model.trim()
             ? savedApi[ai].model.trim()
-            : defaultModels[ai]
+            : (defaultModels[ai] || '')
         };
       }
     }
@@ -74,7 +136,9 @@ function saveApiConfig() {
 
 let connection = false;
 let connectorVersion = '';
-let availableTabs = {ChatGPT: [], Claude: [], Gemini: []};
+let availableTabs = {};
+for (const ai of builtinProviders) availableTabs[ai] = [];
+let moreAisOpen = false;
 let working = false;
 let execution = 0;
 let draftUrls = [];
@@ -86,12 +150,13 @@ const uuid = () => crypto.randomUUID();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function normalizeOrder(order, participants) {
+  const valid = allProviders();
   const seen = new Set();
   const merged = [];
-  for (const list of [order, participants, providers]) {
+  for (const list of [order, participants, valid]) {
     if (!Array.isArray(list)) continue;
     for (const p of list) {
-      if (providers.includes(p) && !seen.has(p)) {
+      if (valid.includes(p) && !seen.has(p)) {
         seen.add(p);
         merged.push(p);
       }
@@ -103,7 +168,7 @@ function normalizeOrder(order, participants) {
 function normalizeAiModes(rawModes, fallbackMode) {
   const fb = ['auto', 'manual', 'api'].includes(fallbackMode) ? fallbackMode : 'auto';
   const out = {};
-  for (const ai of providers) {
+  for (const ai of allProviders()) {
     const v = rawModes?.[ai];
     out[ai] = ['auto', 'manual', 'api'].includes(v) ? v : fb;
   }
@@ -113,7 +178,7 @@ function normalizeAiModes(rawModes, fallbackMode) {
 function normalizeAiState(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object') return out;
-  for (const ai of providers) {
+  for (const ai of allProviders()) {
     const s = raw[ai];
     if (s && typeof s === 'object') {
       out[ai] = {
@@ -134,17 +199,19 @@ function getAiMode(r, ai) {
 }
 
 function computeAggregateMode(r) {
-  const list = r.participants.length ? r.participants : providers;
+  const list = r.participants.length ? r.participants : defaultParticipants;
   const first = getAiMode(r, list[0]);
   return list.every(ai => getAiMode(r, ai) === first) ? first : 'mixed';
 }
 
 function fresh() {
   const now = Date.now();
+  const aiModes = {};
+  for (const ai of allProviders()) aiModes[ai] = 'auto';
   return {
     id: uuid(), name: '新討論室', messages: [],
-    order: [...providers], participants: [...providers],
-    aiModes: {ChatGPT: 'auto', Claude: 'auto', Gemini: 'auto'},
+    order: allProviders(), participants: [...defaultParticipants],
+    aiModes,
     flow: 'return', rounds: 1, mode: 'auto',
     replyLength: 'standard', reuseChats: true,
     sessionId: uuid(), aiState: {},
@@ -203,12 +270,28 @@ function validate(input) {
   if (!input || !Array.isArray(input.rooms) || !input.rooms.length || input.rooms.length > 500) {
     throw Error('備份格式不符');
   }
+  if (Array.isArray(input.customAis)) {
+    const existing = new Set(customAis.map(x => x.name));
+    let added = false;
+    for (const item of input.customAis) {
+      if (!item || typeof item.name !== 'string' || typeof item.url !== 'string') continue;
+      const name = item.name.trim().slice(0, 40);
+      const url = item.url.trim();
+      if (name && url && !builtinProviders.includes(name) && !existing.has(name)) {
+        customAis.push({name, url});
+        existing.add(name);
+        added = true;
+      }
+    }
+    if (added) saveCustomAis();
+  }
+  const validAis = allProviders();
   const rooms = input.rooms.map((r, idx) => {
     if (typeof r.id !== 'string' || typeof r.name !== 'string' ||
         !Array.isArray(r.messages) || !Array.isArray(r.participants)) throw Error('討論室格式不符');
     if (r.messages.some(m => typeof m.text !== 'string' || typeof m.ai !== 'string')) throw Error('回答格式不符');
     const order = normalizeOrder(r.order, r.participants);
-    const chosen = new Set(r.participants.filter(p => providers.includes(p)));
+    const chosen = new Set(r.participants.filter(p => validAis.includes(p)));
     const participants = order.filter(p => chosen.has(p));
     const aiModes = normalizeAiModes(r.aiModes, r.mode);
     const fallbackTs = idx + 1;
@@ -243,7 +326,7 @@ try {
   if (stored) {
     data = validate(stored);
     if (stored.run && data.rooms.some(r => r.id === stored.run.roomId) &&
-        Array.isArray(stored.run.queue) && stored.run.queue.every(t => providers.includes(t.ai))) {
+        Array.isArray(stored.run.queue) && stored.run.queue.every(t => allProviders().includes(t.ai))) {
       data.run = stored.run;
       data.active = stored.run.roomId;
       data.run.paused = true;
@@ -338,8 +421,10 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
       reject(Error('連接器未回應。確認已安裝 v0.7.0 以上版本，並重新整理共鳴網站。'));
     }, timeoutMs);
     pending.set(id, {resolve, reject, timeout, action, ai: extra.ai, started: Date.now()});
+    const targetUrl = extra.ai && isCustomAi(extra.ai) ? getOfficialUrl(extra.ai) : undefined;
     window.postMessage({
       channel: 'resonance:request', id, action, ...extra,
+      ...(targetUrl ? {targetUrl} : {}),
       recoveryTabId: action === 'poll' ? data.run?.tabs?.[extra.ai] : undefined
     }, location.origin);
   });
@@ -347,21 +432,21 @@ function rpc(action, extra = {}, timeoutMs = 18000) {
 async function refreshTabs(silent = true) {
   if (!connection) return;
   try {
-    const res = await rpc('listTabs', {}, 4000);
+    const res = await rpc('listTabs', {customAis}, 4000);
     if (res?.tabs) {
-      availableTabs = {
-        ChatGPT: Array.isArray(res.tabs.ChatGPT) ? res.tabs.ChatGPT : [],
-        Claude: Array.isArray(res.tabs.Claude) ? res.tabs.Claude : [],
-        Gemini: Array.isArray(res.tabs.Gemini) ? res.tabs.Gemini : []
-      };
+      const next = {};
+      for (const ai of allProviders()) {
+        next[ai] = Array.isArray(res.tabs[ai]) ? res.tabs[ai] : [];
+      }
+      availableTabs = next;
       render();
       if (!silent) {
-        const count = availableTabs.ChatGPT.length + availableTabs.Claude.length + availableTabs.Gemini.length;
+        const count = Object.values(availableTabs).reduce((sum, list) => sum + list.length, 0);
         status('已更新分頁清單（偵測到 ' + count + ' 個 AI 分頁）');
       }
     }
   } catch (error) {
-    if (!silent) status('無法讀取分頁清單（請確認外掛已重新載入至 v0.5.3）');
+    if (!silent) status('無法讀取分頁清單（請確認外掛已重新載入至 v0.8.0）');
   }
 }
 
@@ -382,10 +467,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.7.5') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.7.5 修復 Gemini 重複附檔）';
+    if (connection && compareVersion(connectorVersion, '0.8.0') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.8.0 以支援 10 大主流 AI 與自訂網站）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.7.5';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.8.0';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -469,13 +554,50 @@ function reorderParticipant(r, fromIndex, toIndex) {
 }
 
 function renderApiInputs() {
-  for (const ai of providers) {
+  for (const ai of defaultParticipants) {
+    const cfg = ensureApiConfig(ai);
     const keyEl = $('apiKey_' + ai);
     const modelEl = $('apiModel_' + ai);
-    if (keyEl && keyEl.value !== apiConfig[ai].apiKey) keyEl.value = apiConfig[ai].apiKey;
-    if (modelEl && modelEl.value !== apiConfig[ai].model) modelEl.value = apiConfig[ai].model;
+    if (keyEl && keyEl.value !== cfg.apiKey) keyEl.value = cfg.apiKey;
+    if (modelEl && modelEl.value !== cfg.model) modelEl.value = cfg.model;
     if (keyEl) keyEl.disabled = !!data.run;
     if (modelEl) modelEl.disabled = !!data.run;
+  }
+  const extraWrap = $('extraApiGroups');
+  if (!extraWrap) return;
+  const r = room();
+  const extraAis = Object.keys(apiHints).filter(ai =>
+    r.participants.includes(ai) || getAiMode(r, ai) === 'api' || (apiConfig[ai]?.apiKey || '').trim()
+  );
+  extraWrap.replaceChildren();
+  for (const ai of extraAis) {
+    const cfg = ensureApiConfig(ai);
+    const hint = apiHints[ai];
+    const group = node('div', 'api-group');
+    group.append(node('strong', '', hint.label));
+    const keyInput = node('input');
+    keyInput.type = 'password';
+    keyInput.autocomplete = 'off';
+    keyInput.placeholder = hint.placeholder;
+    keyInput.value = cfg.apiKey || '';
+    keyInput.disabled = !!data.run;
+    keyInput.onchange = () => {
+      ensureApiConfig(ai).apiKey = keyInput.value.trim();
+      saveApiConfig();
+      status(ai + ' API Key 已儲存於本機');
+    };
+    const modelInput = node('input');
+    modelInput.type = 'text';
+    modelInput.placeholder = '模型，例如 ' + (defaultModels[ai] || '');
+    modelInput.value = cfg.model || defaultModels[ai] || '';
+    modelInput.disabled = !!data.run;
+    modelInput.onchange = () => {
+      ensureApiConfig(ai).model = modelInput.value.trim() || defaultModels[ai] || '';
+      modelInput.value = ensureApiConfig(ai).model;
+      saveApiConfig();
+    };
+    group.append(keyInput, modelInput);
+    extraWrap.append(group);
   }
 }
 
@@ -910,21 +1032,24 @@ function render() {
   }
   $('messages').scrollTop = $('messages').scrollHeight;
   $('participants').replaceChildren();
-  r.order.forEach((ai, index) => {
+  const activeAis = r.order.filter(ai => r.participants.includes(ai));
+  const inactiveAis = r.order.filter(ai => !r.participants.includes(ai));
+
+  function buildActiveRow(ai) {
+    const index = r.order.indexOf(ai);
+    const activeRank = activeAis.indexOf(ai);
     const row = node('div', 'person');
     const top = node('div', 'person-top');
     const left = node('div', 'person-left');
-    const activeRank = r.participants.indexOf(ai);
     const badge = node('span', 'order-badge', activeRank >= 0 ? String(activeRank + 1) : '—');
     const label = node('label');
     const checkbox = node('input');
     checkbox.type = 'checkbox';
-    checkbox.checked = activeRank >= 0;
+    checkbox.checked = true;
     checkbox.disabled = !!run;
     checkbox.onchange = () => {
       const chosen = new Set(r.participants);
-      if (checkbox.checked) chosen.add(ai);
-      else chosen.delete(ai);
+      chosen.delete(ai);
       r.participants = r.order.filter(p => chosen.has(p));
       save();
       render();
@@ -936,14 +1061,22 @@ function render() {
     const up = node('button', 'secondary move-btn', '↑');
     up.type = 'button';
     up.title = '上移順序';
-    up.disabled = !!run || index === 0;
-    up.onclick = () => reorderParticipant(r, index, index - 1);
+    up.disabled = !!run || activeRank <= 0;
+    up.onclick = () => {
+      if (activeRank <= 0) return;
+      const targetIndex = r.order.indexOf(activeAis[activeRank - 1]);
+      reorderParticipant(r, index, targetIndex);
+    };
 
     const down = node('button', 'secondary move-btn', '↓');
     down.type = 'button';
     down.title = '下移順序';
-    down.disabled = !!run || index === r.order.length - 1;
-    down.onclick = () => reorderParticipant(r, index, index + 1);
+    down.disabled = !!run || activeRank >= activeAis.length - 1;
+    down.onclick = () => {
+      if (activeRank >= activeAis.length - 1) return;
+      const targetIndex = r.order.indexOf(activeAis[activeRank + 1]);
+      reorderParticipant(r, index, targetIndex);
+    };
 
     const open = node('button', 'secondary', '開啟 ↗');
     open.type = 'button';
@@ -951,9 +1084,9 @@ function render() {
       const aiMode = getAiMode(r, ai);
       // 安全手動模式下只用瀏覽器直接開官方網頁，絕不透過擴充功能注入任何腳本
       if (aiMode === 'manual' || !connection) {
-        const target = (r.reuseChats && r.aiState?.[ai]?.conversationUrl) || officialUrls[ai];
+        const target = (r.reuseChats && r.aiState?.[ai]?.conversationUrl) || getOfficialUrl(ai);
         window.open?.(target, '_blank', 'noopener');
-        status(ai + ' 官方網頁已開啟（安全手動模式，不注入腳本）');
+        status(ai + ' 網頁已開啟（安全手動模式，不注入腳本）');
         return;
       }
       try {
@@ -976,21 +1109,23 @@ function render() {
 
     const modeSelect = node('select', 'person-mode');
     modeSelect.title = ai + ' 的運作模式';
-    for (const [val, text] of [
-      ['auto', '自動網頁（擴充功能）'],
-      ['manual', '安全手動（零腳本注入）'],
-      ['api', '官方 API（使用金鑰）']
-    ]) {
+    const modeOptions = [
+      ['auto', isCustomAi(ai) ? '自動網頁（通用偵測）' : '自動網頁（擴充功能）'],
+      ['manual', '安全手動（零腳本注入）']
+    ];
+    if (supportsOfficialApi(ai)) modeOptions.push(['api', '官方 API（使用金鑰）']);
+    for (const [val, text] of modeOptions) {
       const opt = node('option', '', text);
       opt.value = val;
       modeSelect.append(opt);
     }
-    modeSelect.value = getAiMode(r, ai);
+    const curMode = getAiMode(r, ai);
+    modeSelect.value = (curMode === 'api' && !supportsOfficialApi(ai)) ? 'auto' : curMode;
     modeSelect.disabled = !!run;
     modeSelect.onchange = () => {
       r.aiModes[ai] = modeSelect.value;
       r.mode = computeAggregateMode(r);
-      if (modeSelect.value === 'api' && !apiConfig[ai].apiKey.trim() && $('apiSettings')) {
+      if (modeSelect.value === 'api' && !(ensureApiConfig(ai).apiKey || '').trim() && $('apiSettings')) {
         $('apiSettings').open = true;
       }
       save();
@@ -1084,8 +1219,66 @@ function render() {
       row.append(tabRow);
     }
 
-    $('participants').append(row);
-  });
+    return row;
+  }
+
+  for (const ai of activeAis) {
+    $('participants').append(buildActiveRow(ai));
+  }
+
+  if (inactiveAis.length) {
+    const moreDetails = node('details', 'more-ais');
+    moreDetails.open = moreAisOpen || activeAis.length === 0;
+    moreDetails.ontoggle = () => { moreAisOpen = Boolean(moreDetails.open); };
+    moreDetails.append(node('summary', '', '＋ 更多主流 AI（' + inactiveAis.length + ' 位可勾選）'));
+    const listWrap = node('div', 'more-ai-list');
+    for (const ai of inactiveAis) {
+      const item = node('div', 'more-ai-item');
+      const label = node('label');
+      const cb = node('input');
+      cb.type = 'checkbox';
+      cb.checked = false;
+      cb.disabled = !!run;
+      cb.onchange = () => {
+        if (!cb.checked) return;
+        const chosen = new Set(r.participants);
+        chosen.add(ai);
+        r.participants = r.order.filter(p => chosen.has(p));
+        save();
+        render();
+      };
+      label.append(cb, document.createTextNode(ai));
+      item.append(label);
+      if (isCustomAi(ai)) {
+        item.append(node('span', 'more-ai-tag', '自訂'));
+        const delBtn = node('button', 'mini-btn', '×');
+        delBtn.type = 'button';
+        delBtn.title = '移除自訂 AI「' + ai + '」';
+        delBtn.disabled = !!run;
+        delBtn.onclick = () => {
+          customAis = customAis.filter(x => x.name !== ai);
+          saveCustomAis();
+          for (const rm of data.rooms) {
+            rm.participants = rm.participants.filter(p => p !== ai);
+            rm.order = normalizeOrder(rm.order, rm.participants);
+          }
+          save();
+          render();
+          status('已移除自訂 AI「' + ai + '」');
+        };
+        item.append(delBtn);
+      } else {
+        const openBtn = node('button', 'mini-btn', '開啟 ↗');
+        openBtn.type = 'button';
+        openBtn.title = '開啟 ' + ai + ' 官方網頁';
+        openBtn.onclick = () => window.open?.(getOfficialUrl(ai), '_blank', 'noopener');
+        item.append(openBtn);
+      }
+      listWrap.append(item);
+    }
+    moreDetails.append(listWrap);
+    $('participants').append(moreDetails);
+  }
 
   if ($('orderHint')) {
     const seq = r.participants.length
@@ -1094,7 +1287,7 @@ function render() {
     $('orderHint').textContent = '目前順序：' + seq + '。可拖曳或按 ↑↓ 調整順序。';
   }
   if ($('chatSessionHint')) {
-    const boundAis = providers.filter(ai => r.aiState?.[ai]?.lastSyncedCount > 0);
+    const boundAis = allProviders().filter(ai => r.aiState?.[ai]?.lastSyncedCount > 0);
     if (!r.reuseChats) {
       $('chatSessionHint').textContent = '目前為「每次開新對話」模式。';
     } else if (boundAis.length) {
@@ -2162,7 +2355,7 @@ $('visit').onclick = async () => {
   if (!turn) return;
   const r = room();
   if ((turn.mode || getAiMode(r, turn.ai)) === 'manual' || !connection) {
-    const target = (r.reuseChats && r.aiState?.[turn.ai]?.conversationUrl) || officialUrls[turn.ai];
+    const target = (r.reuseChats && r.aiState?.[turn.ai]?.conversationUrl) || getOfficialUrl(turn.ai);
     window.open?.(target, '_blank', 'noopener');
     return;
   }
@@ -2246,19 +2439,59 @@ if ($('composeBox')?.addEventListener) {
   });
 }
 
-for (const ai of providers) {
+for (const ai of defaultParticipants) {
   const keyEl = $('apiKey_' + ai);
   const modelEl = $('apiModel_' + ai);
   if (keyEl) {
-    keyEl.onchange = () => { apiConfig[ai].apiKey = keyEl.value.trim(); saveApiConfig(); status(ai + ' API Key 已儲存於本機'); };
+    keyEl.onchange = () => { ensureApiConfig(ai).apiKey = keyEl.value.trim(); saveApiConfig(); status(ai + ' API Key 已儲存於本機'); };
   }
   if (modelEl) {
     modelEl.onchange = () => {
-      apiConfig[ai].model = modelEl.value.trim() || defaultModels[ai];
-      modelEl.value = apiConfig[ai].model;
+      ensureApiConfig(ai).model = modelEl.value.trim() || defaultModels[ai];
+      modelEl.value = ensureApiConfig(ai).model;
       saveApiConfig();
     };
   }
+}
+
+function addCustomAiSite() {
+  if (data.run) return;
+  const nameEl = $('customAiName');
+  const urlEl = $('customAiUrl');
+  const name = (nameEl?.value || '').trim().slice(0, 40);
+  let rawUrl = (urlEl?.value || '').trim();
+  if (!name) return status('請先輸入自訂 AI 名稱');
+  if (!rawUrl) return status('請先輸入該 AI 的聊天網址');
+  if (name === '你' || allProviders().some(p => p.toLowerCase() === name.toLowerCase())) {
+    return status('「' + name + '」已存在於清單中');
+  }
+  if (!/^https?:\/\//i.test(rawUrl)) rawUrl = 'https://' + rawUrl;
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { return status('網址格式不正確'); }
+  const isLocal = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  if (parsed.protocol !== 'https:' && !isLocal) {
+    return status('僅支援 https:// 網址（或本機 http://localhost）');
+  }
+  customAis.push({name, url: parsed.href});
+  saveCustomAis();
+  const r = room();
+  r.order = normalizeOrder([...r.order, name], r.participants);
+  if (!r.participants.includes(name)) r.participants.push(name);
+  r.aiModes = normalizeAiModes(r.aiModes, r.mode);
+  r.aiModes[name] = 'auto';
+  if (nameEl) nameEl.value = '';
+  if (urlEl) urlEl.value = '';
+  if ($('customAiBox')) $('customAiBox').open = false;
+  save();
+  render();
+  if (connection) refreshTabs(true);
+  status('已新增「' + name + '」並加入本討論室（可選自動網頁或安全手動）');
+}
+if ($('addCustomAi')) $('addCustomAi').onclick = addCustomAiSite;
+if ($('customAiUrl')?.addEventListener) {
+  $('customAiUrl').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); addCustomAiSite(); }
+  });
 }
 
 $('check').onclick = check;
@@ -2295,8 +2528,10 @@ $('mode').onchange = () => {
   const val = $('mode').value;
   if (['auto', 'manual', 'api'].includes(val)) {
     const r = room();
-    for (const ai of providers) r.aiModes[ai] = val;
-    r.mode = val;
+    for (const ai of allProviders()) {
+      r.aiModes[ai] = (val === 'api' && !supportsOfficialApi(ai)) ? 'auto' : val;
+    }
+    r.mode = computeAggregateMode(r);
     if (val === 'api' && $('apiSettings')) $('apiSettings').open = true;
     save();
     render();
@@ -2322,7 +2557,7 @@ if ($('resetChats')) {
 $('locked').onchange = () => { room().locked = $('locked').checked; save(); render(); };
 $('export').onclick = () => {
   // 匯出備份絕不包含本機 API Key
-  const backup = {rooms: data.rooms, active: data.active, theme: data.theme};
+  const backup = {rooms: data.rooms, active: data.active, theme: data.theme, customAis};
   const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'}));
   const link = node('a'); link.href = url; link.download = 'resonance-backup.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);

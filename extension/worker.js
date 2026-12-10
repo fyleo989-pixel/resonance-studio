@@ -4,8 +4,50 @@ const SITE = 'https://fyleo989-pixel.github.io/resonance-studio/';
 const urls = {
   ChatGPT:'https://chatgpt.com/',
   Claude:'https://claude.ai/new',
-  Gemini:'https://gemini.google.com/app'
+  Gemini:'https://gemini.google.com/app',
+  Grok:'https://grok.com/',
+  DeepSeek:'https://chat.deepseek.com/',
+  Perplexity:'https://www.perplexity.ai/',
+  Copilot:'https://copilot.microsoft.com/',
+  Qwen:'https://chat.qwen.ai/',
+  Kimi:'https://www.kimi.com/',
+  Mistral:'https://chat.mistral.ai/'
 };
+const openaiCompatEndpoints = {
+  ChatGPT:'https://api.openai.com/v1/chat/completions',
+  Grok:'https://api.x.ai/v1/chat/completions',
+  DeepSeek:'https://api.deepseek.com/v1/chat/completions',
+  Perplexity:'https://api.perplexity.ai/chat/completions',
+  Qwen:'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
+  Kimi:'https://api.moonshot.ai/v1/chat/completions',
+  Mistral:'https://api.mistral.ai/v1/chat/completions'
+};
+function normalizeCustomUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  let text = rawUrl.trim();
+  if (!text) return '';
+  if (!/^https?:\/\//i.test(text)) text = 'https://' + text;
+  try {
+    const parsed = new URL(text);
+    const isLocal = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocal) return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+function resolveAiTarget(ai, customUrl) {
+  if (Object.hasOwn(urls, ai)) {
+    return {url: urls[ai], origin: new URL(urls[ai]).origin, isCustom: false};
+  }
+  if (typeof ai === 'string' && ai.trim().length >= 1 && ai.trim().length <= 40) {
+    const clean = normalizeCustomUrl(customUrl);
+    if (clean) {
+      return {url: clean, origin: new URL(clean).origin, isCustom: true};
+    }
+  }
+  return null;
+}
 const locks = new Map();
 chrome.action.onClicked.addListener(() => chrome.tabs.create({url:SITE}));
 function dashboard(sender) {
@@ -142,29 +184,44 @@ function isNonChatPath(ai, pathname) {
   if (ai === 'Gemini') {
     return /^(?:\/u\/\d+)?\/(?:share|faq|updates|extensions|settings|saved-info|gems\/view)(?:\/|$)/i.test(p);
   }
-  return false;
+  return /^\/(?:share|login|signin|signup|auth|oauth|pricing|settings|account|privacy|terms|download|docs|logout)(?:\/|$)/i.test(p);
 }
-function safeResumeUrl(ai, resumeUrl) {
+function safeResumeUrl(ai, resumeUrl, expectedOrigin) {
   if (!resumeUrl || typeof resumeUrl !== 'string') return null;
   try {
-    const expectedOrigin = new URL(urls[ai]).origin;
+    const origin = expectedOrigin || (Object.hasOwn(urls, ai) ? new URL(urls[ai]).origin : '');
+    if (!origin) return null;
     const parsed = new URL(resumeUrl);
-    if (parsed.origin === expectedOrigin && parsed.pathname && parsed.pathname !== '/' && !isNonChatPath(ai, parsed.pathname)) {
+    if (parsed.origin === origin && parsed.pathname && parsed.pathname !== '/' && !isNonChatPath(ai, parsed.pathname)) {
       return parsed.href;
     }
   } catch {}
   return null;
 }
-async function listAiTabs(senderWindowId) {
+async function listAiTabs(senderWindowId, customAis = []) {
   const all = await chrome.tabs.query({});
-  const grouped = {ChatGPT: [], Claude: [], Gemini: []};
+  const targetMap = {...urls};
+  if (Array.isArray(customAis)) {
+    for (const item of customAis) {
+      if (!item || typeof item.name !== 'string') continue;
+      const name = item.name.trim().slice(0, 40);
+      const cleanUrl = normalizeCustomUrl(item.url);
+      if (name && cleanUrl && !Object.hasOwn(targetMap, name)) {
+        targetMap[name] = cleanUrl;
+      }
+    }
+  }
+  const grouped = {};
+  for (const ai of Object.keys(targetMap)) grouped[ai] = [];
   for (const tab of all) {
     const addr = tab.url || tab.pendingUrl || '';
     if (!addr) continue;
     let parsed;
     try { parsed = new URL(addr); } catch { continue; }
-    for (const [ai, base] of Object.entries(urls)) {
-      if (parsed.origin === new URL(base).origin) {
+    for (const [ai, base] of Object.entries(targetMap)) {
+      let baseOrigin;
+      try { baseOrigin = new URL(base).origin; } catch { continue; }
+      if (parsed.origin === baseOrigin) {
         if (isNonChatPath(ai, parsed.pathname)) break;
         grouped[ai].push({
           id: tab.id,
@@ -193,8 +250,11 @@ function sameConversationUrl(tabUrl, targetUrl) {
   } catch { return false; }
 }
 async function aiTab(key, ai, open, options = {}) {
-  const {resumeUrl, resetTab, pinnedTabId, senderWindowId} = options;
-  const expectedOrigin = new URL(urls[ai]).origin;
+  const {resumeUrl, resetTab, pinnedTabId, senderWindowId, targetUrl: customTargetUrl} = options;
+  const resolved = resolveAiTarget(ai, customTargetUrl);
+  if (!resolved) throw Error('不支援的 AI 平台');
+  const baseUrl = resolved.url;
+  const expectedOrigin = resolved.origin;
   let skippedNonChatPath = '';
 
   // 1. 優先使用使用者在設定裡指定的固定分頁（略過 /artifact 等非聊天頁面）
@@ -235,7 +295,7 @@ async function aiTab(key, ai, open, options = {}) {
         const parsed = new URL(address);
         if (parsed.origin !== expectedOrigin) {
           if (!open) {
-            throw Error('AI 分頁目前位於 '+parsed.origin+'，請回到 '+urls[ai]);
+            throw Error('AI 分頁目前位於 '+parsed.origin+'，請回到 '+baseUrl);
           }
           tab = null;
         } else if (isNonChatPath(ai, parsed.pathname)) {
@@ -255,7 +315,7 @@ async function aiTab(key, ai, open, options = {}) {
   if (!open) throw Error('找不到原 AI 分頁，請手動接管');
 
   // 3. 若 session 遺失（例如重整共鳴頁），先在目前瀏覽器分頁尋找是否已經開著同一個對話分頁，避免重複開新分頁
-  const validResume = !resetTab ? safeResumeUrl(ai, resumeUrl) : null;
+  const validResume = !resetTab ? safeResumeUrl(ai, resumeUrl, expectedOrigin) : null;
   if (!resetTab) {
     try {
       const all = await chrome.tabs.query({});
@@ -281,10 +341,10 @@ async function aiTab(key, ai, open, options = {}) {
   }
 
   // 4. 確實沒有對應分頁時，才開啟一個新分頁
-  const targetUrl = validResume || urls[ai];
+  const targetUrl = validResume || baseUrl;
   const tab = await chrome.tabs.create({url:targetUrl,active:true,openerTabId:Number(key.split(':')[1])});
   await put(key,tab.id);
-  return {tab, reused: targetUrl !== urls[ai], skippedNonChatPath};
+  return {tab, reused: targetUrl !== baseUrl, skippedNonChatPath};
 }
 async function message(tabId, payload, expectedOrigin) {
   try {
@@ -341,7 +401,11 @@ async function callOfficialApi(m) {
   const ai = m.ai;
   const apiKey = (m.apiKey || '').trim();
   const model = (m.model || '').trim();
-  if (!Object.hasOwn(urls, ai)) throw Error('不支援的 AI 平台');
+  const customEndpoint = normalizeCustomUrl(m.apiBaseUrl);
+  const compatEndpoint = openaiCompatEndpoints[ai] || customEndpoint;
+  if (ai !== 'Claude' && ai !== 'Gemini' && !compatEndpoint) {
+    throw Error(ai + ' 尚未設定 API 端點，請改用自動網頁或安全手動模式');
+  }
   if (!apiKey) throw Error('請先設定 ' + ai + ' 的官方 API Key');
   if (!model) throw Error('請先設定 ' + ai + ' 的模型名稱');
   const images = sanitizeImages(m.images);
@@ -354,17 +418,19 @@ async function callOfficialApi(m) {
   const timer = setTimeout(() => controller.abort(), 120000);
 
   try {
-    if (ai === 'ChatGPT') {
+    if (ai !== 'Claude' && ai !== 'Gemini' && compatEndpoint) {
       const messages = [];
       if (systemPrompt) messages.push({role: 'system', content: systemPrompt});
       for (const h of history) {
         if (!h || typeof h.content !== 'string') continue;
         messages.push({role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content});
       }
-      if (images.length || pdfFiles.length) {
+      if (images.length || (ai === 'ChatGPT' && pdfFiles.length)) {
         const content = [{type: 'text', text: promptText}];
-        for (const f of pdfFiles) {
-          content.push({type: 'file', file: {filename: f.name, file_data: f.dataUrl}});
+        if (ai === 'ChatGPT') {
+          for (const f of pdfFiles) {
+            content.push({type: 'file', file: {filename: f.name, file_data: f.dataUrl}});
+          }
         }
         for (const img of images) {
           content.push({type: 'image_url', image_url: {url: img.dataUrl}});
@@ -373,7 +439,7 @@ async function callOfficialApi(m) {
       } else {
         messages.push({role: 'user', content: promptText});
       }
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      const res = await fetch(compatEndpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -383,9 +449,9 @@ async function callOfficialApi(m) {
         signal: controller.signal
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw Error('OpenAI API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
+      if (!res.ok) throw Error(ai + ' API 錯誤（' + res.status + '）：' + (json?.error?.message || res.statusText));
       const text = (json?.choices?.[0]?.message?.content || '').trim();
-      if (!text) throw Error('OpenAI API 回傳內容為空');
+      if (!text) throw Error(ai + ' API 回傳內容為空');
       return {state: 'complete', text, model};
     }
 
@@ -560,10 +626,10 @@ async function fetchImageAsDataUrl(url, fallbackName = 'ai-image.webp') {
   }
 }
 
-async function resolveCapturedImages(tabId, jobId, bound, expectedOrigin) {
+async function resolveCapturedImages(tabId, jobId, bound, expectedOrigin, allowGeneric = false) {
   let rawList = [];
   try {
-    const cap = await message(tabId, {action: 'captureImages', job: jobId, bound}, expectedOrigin);
+    const cap = await message(tabId, {action: 'captureImages', job: jobId, bound, allowGeneric}, expectedOrigin);
     if (Array.isArray(cap?.images)) rawList = cap.images;
   } catch {
     return [];
@@ -595,16 +661,18 @@ async function handle(m, sender) {
   if (m.action === 'diagnostics') return {entries:await get('diagnostics:'+sender.tab.id) || []};
   if (m.action === 'fetchUrl') return fetchWebpage(m.url);
   if (m.action === 'apiChat') return callOfficialApi(m);
-  if (m.action === 'listTabs') return listAiTabs(sender.tab.windowId);
+  if (m.action === 'listTabs') return listAiTabs(sender.tab.windowId, m.customAis);
   if (m.action === 'focusSelf') {
     await chrome.tabs.update(sender.tab.id, {active: true});
     if (sender.tab.windowId) await chrome.windows.update(sender.tab.windowId, {focused: true});
     return {ok: true};
   }
-  if (!Object.hasOwn(urls,m.ai) || !/^[\w-]{1,80}$/.test(m.workspace || '')) throw Error('回合參數不符');
+  const target = resolveAiTarget(m.ai, m.targetUrl);
+  if (!target || !/^[\w-]{1,80}$/.test(m.workspace || '')) throw Error('回合參數不符');
   const scope = 'tab:'+sender.tab.id+':'+m.workspace+':'+m.ai;
   return serial(scope,async () => {
-    const expectedOrigin = new URL(urls[m.ai]).origin;
+    const expectedOrigin = target.origin;
+    const allowGeneric = target.isCustom;
     if (m.action === 'poll' && /^[\w-]{1,80}$/.test(m.job || '')) {
       const previousTab = await get(scope);
       const jobKey = 'job:'+sender.tab.id+':'+m.job;
@@ -615,7 +683,7 @@ async function handle(m, sender) {
         const tab = await chrome.tabs.get(tabId);
         const address = tab.url || tab.pendingUrl;
         if (address && new URL(address).origin !== expectedOrigin) throw Error('原回合分頁已離開官方網站');
-        const proof = await message(tabId, {action:'recover', job:m.job}, expectedOrigin);
+        const proof = await message(tabId, {action:'recover', job:m.job, allowGeneric}, expectedOrigin);
         if (!proof.matched) throw Error('原分頁找不到這個回合，已保留暫停狀態');
         if (previousJob && previousJob.scope !== scope) throw Error('回合歸屬不符');
         await put(scope, tabId);
@@ -626,7 +694,7 @@ async function handle(m, sender) {
       }
     }
     const {tab, reused, skippedNonChatPath} = await aiTab(scope,m.ai,m.action === 'open',{
-      resumeUrl:m.resumeUrl,resetTab:m.resetTab,pinnedTabId:m.pinnedTabId,senderWindowId:sender.tab.windowId
+      resumeUrl:m.resumeUrl,resetTab:m.resetTab,pinnedTabId:m.pinnedTabId,senderWindowId:sender.tab.windowId,targetUrl:m.targetUrl
     });
     if (m.action === 'open') {
       // 沿用舊分頁時也要主動切回前景，避免 Edge 背景分頁休眠／節流造成 probe 或 send 卡住
@@ -646,7 +714,7 @@ async function handle(m, sender) {
       await chrome.windows.update(tab.windowId,{focused:true});
       return {ok:true};
     }
-    if (m.action === 'probe') return message(tab.id,{action:'probe'},expectedOrigin);
+    if (m.action === 'probe') return message(tab.id,{action:'probe', allowGeneric},expectedOrigin);
     if (!/^[\w-]{1,80}$/.test(m.job || '')) throw Error('回合識別碼不符');
     const jobKey = 'job:'+sender.tab.id+':'+m.job;
     if (m.action === 'send') {
@@ -661,7 +729,7 @@ async function handle(m, sender) {
         if (existing.tabId !== tab.id || existing.scope !== scope) throw Error('回合歸屬不符');
         if (existing.state !== 'failed') return {state:existing.state};
       }
-      const prepared = await message(tab.id,{action:'prepare'},expectedOrigin);
+      const prepared = await message(tab.id,{action:'prepare', allowGeneric},expectedOrigin);
       const job = {
         scope,tabId:tab.id,original:prepared.path,
         bound:isProvisionalPath(prepared.path) ? '' : prepared.path,
@@ -671,13 +739,13 @@ async function handle(m, sender) {
       let sendRes = null;
       try {
         try {
-          sendRes = await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files,fileFallbackText},expectedOrigin);
+          sendRes = await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files,fileFallbackText,allowGeneric},expectedOrigin);
         } catch (firstError) {
           if (/無法填入提示詞|\[INPUT_VALUE_RESET\]/.test(firstError.message)) {
             await chrome.tabs.update(tab.id,{active:true});
             await chrome.windows.update(tab.windowId,{focused:true});
             await new Promise(resolve=>setTimeout(resolve,350));
-            sendRes = await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files,fileFallbackText},expectedOrigin);
+            sendRes = await message(tab.id,{action:'send',job:m.job,prompt:m.prompt,images,files,fileFallbackText,allowGeneric},expectedOrigin);
           } else {
             throw firstError;
           }
@@ -699,7 +767,7 @@ async function handle(m, sender) {
       const job = await get(jobKey);
       if (!job || job.scope !== scope || job.tabId !== tab.id) throw Error('原回合連線已遺失，請手動貼回答案');
       if (job.state === 'complete') return {state:'complete',text:job.text,images:job.images || undefined};
-      const result = await message(tab.id,{action:'poll',job:m.job,bound:job.bound},expectedOrigin);
+      const result = await message(tab.id,{action:'poll',job:m.job,bound:job.bound,allowGeneric},expectedOrigin);
       if (result.path && !isProvisionalPath(result.path) && isProvisionalPath(job.bound)) {
         job.bound = result.path;
       }
@@ -717,7 +785,7 @@ async function handle(m, sender) {
       const stableMs = now - job.stableSince;
       if (result.state === 'candidate' && (job.text || imgCount > 0) && stableMs >= requiredStableMs) {
         const capturedImages = imgCount > 0
-          ? await resolveCapturedImages(tab.id, m.job, job.bound, expectedOrigin)
+          ? await resolveCapturedImages(tab.id, m.job, job.bound, expectedOrigin, allowGeneric)
           : [];
         const finalText = job.text || (capturedImages.length ? '（已生成 ' + capturedImages.length + ' 張圖片）' : '');
         job.state='complete';
@@ -752,7 +820,7 @@ async function record(sender, message, started, result, error) {
         time:new Date().toISOString(),
         version:chrome.runtime.getManifest().version,
         action:message.action,
-        ai:Object.hasOwn(urls,message.ai) ? message.ai : null,
+        ai:typeof message.ai === 'string' ? message.ai.slice(0, 40) : null,
         elapsedMs:Date.now()-started,
         editorSelector:message.action==='probe' ? result?.editorSelector : undefined,
         ambiguous:message.action==='probe' ? result?.ambiguous : undefined,
