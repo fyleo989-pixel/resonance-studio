@@ -104,7 +104,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.8.1', steps: localDiagnostics, connector: result.entries
+      website: '0.8.2', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -151,6 +151,13 @@ let draftUrls = [];
 let draftImages = [];
 let draftFiles = [];
 let draggingAi = null;
+
+const MAX_ROUNDS = 20;
+function clampRounds(v) {
+  const n = Math.floor(Number(v));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(MAX_ROUNDS, n);
+}
 
 const uuid = () => crypto.randomUUID();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -306,7 +313,7 @@ function validate(input) {
     return {
       ...fresh(), ...r, order, participants, aiModes,
       flow: ['relay', 'return', 'independent'].includes(r.flow) ? r.flow : 'relay',
-      rounds: [1, 2, 3, 4, 5].includes(Number(r.rounds)) ? Number(r.rounds) : 1,
+      rounds: clampRounds(r.rounds),
       mode: ['auto', 'manual', 'api', 'mixed'].includes(r.mode) ? r.mode : 'auto',
       replyLength: ['concise', 'standard', 'detailed'].includes(r.replyLength) ? r.replyLength : 'standard',
       reuseChats: r.reuseChats !== false,
@@ -1388,7 +1395,12 @@ function render() {
   if ($('resetChats')) {
     $('resetChats').disabled = !!run;
   }
-  $('rounds').disabled = !!run || r.flow === 'independent';
+  const roundsLocked = !!run || r.flow === 'independent';
+  const curRounds = clampRounds(r.rounds);
+  $('rounds').value = String(curRounds);
+  $('rounds').disabled = roundsLocked;
+  if ($('roundsDec')) $('roundsDec').disabled = roundsLocked || curRounds <= 1;
+  if ($('roundsInc')) $('roundsInc').disabled = roundsLocked || curRounds >= MAX_ROUNDS;
   $('locked').checked = r.locked;
   $('locked').disabled = !!run;
   $('start').disabled = !!run;
@@ -2367,7 +2379,8 @@ $('start').onclick = () => {
   }
   if (draftUrls.some(u => u.fetching)) return status('正在擷取網站內容，請稍候 1–2 秒再開始');
 
-  const rounds = r.flow === 'independent' ? 1 : Number(r.rounds);
+  const rounds = r.flow === 'independent' ? 1 : clampRounds($('rounds')?.value || r.rounds);
+  if (r.flow !== 'independent') r.rounds = rounds;
   const queue = [];
   for (let round = 1; round <= rounds; round++) {
     for (const ai of r.participants) queue.push({ai, round});
@@ -2641,8 +2654,32 @@ $('togglePanel').onclick = () => {
   if (innerWidth <= 900) $('panel').classList.toggle('open');
   else document.querySelector('.layout').classList.toggle('collapsed');
 };
+function setRoomRounds(nextVal) {
+  const r = room();
+  if (data.run || r.flow === 'independent') return;
+  r.rounds = clampRounds(nextVal);
+  $('rounds').value = String(r.rounds);
+  save();
+  render();
+}
 for (const field of ['memory', 'decision', 'rounds', 'flow']) {
-  $(field).onchange = () => { room()[field] = field === 'rounds' ? Number($(field).value) : $(field).value; save(); render(); };
+  $(field).onchange = () => {
+    if (field === 'rounds') return setRoomRounds($('rounds').value);
+    room()[field] = $(field).value;
+    save();
+    render();
+  };
+}
+if ($('roundsDec')) $('roundsDec').onclick = () => setRoomRounds(clampRounds(room().rounds) - 1);
+if ($('roundsInc')) $('roundsInc').onclick = () => setRoomRounds(clampRounds(room().rounds) + 1);
+if ($('rounds')?.addEventListener) {
+  $('rounds').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      setRoomRounds($('rounds').value);
+      $('rounds').blur?.();
+    }
+  });
 }
 $('mode').onchange = () => {
   const val = $('mode').value;

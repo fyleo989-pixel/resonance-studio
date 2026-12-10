@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.8.1">
+<link rel="stylesheet" href="style.css?v=0.8.2">
 </head>
 <body>
 <div class="layout">
@@ -20,7 +20,7 @@
 <button id="theme" class="secondary">切換明暗</button>
 <a href="connector.zip?v=0.8.1" download>下載 Edge 連接器 v0.8.1</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.8.1</small>
+<small>共鳴 Web · v0.8.2</small>
 </div>
 </aside>
 <main>
@@ -93,7 +93,7 @@
 <div class="panel-grid">
 <label>討論方式<select id="flow"><option value="relay">依序接話</option><option value="return">依序接話，回到第一位</option><option value="independent">同題各答</option></select></label>
 <div class="panel-grid-2">
-<label>接話輪數<select id="rounds"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
+<label>接話輪數<div class="stepper"><button id="roundsDec" class="secondary stepper-btn" type="button" aria-label="減少接話輪數">−</button><input id="rounds" type="number" min="1" max="20" step="1" inputmode="numeric" value="1" aria-label="接話輪數"><button id="roundsInc" class="secondary stepper-btn" type="button" aria-label="增加接話輪數">＋</button></div></label>
 <label>回答篇幅<select id="replyLength"><option value="concise">精簡重點</option><option value="standard">標準分析</option><option value="detailed">深入詳述</option></select></label>
 </div>
 </div>
@@ -155,6 +155,6 @@
 <button id="roomMenuRename" class="room-menu-item" type="button" role="menuitem">✏️ 重新命名</button>
 <button id="roomMenuDelete" class="room-menu-item danger" type="button" role="menuitem">🗑️ 刪除討論室</button>
 </div>
-<script src="app.js?v=0.8.1"></script>
+<script src="app.js?v=0.8.2"></script>
 </body>
 </html>

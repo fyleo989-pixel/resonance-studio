@@ -197,4 +197,12 @@
 .person-order-btns{display:flex;align-items:center;gap:4px}
 .person-order-btns button{padding:3px 7px;font-size:11px;border-radius:6px}
 
+/* v0.8.2：接話輪數加減步進器（支援按鈕加減與手動輸入） */
+.stepper{display:grid;grid-template-columns:32px minmax(0,1fr) 32px;align-items:stretch;border:1px solid var(--line);border-radius:9px;background:var(--input);overflow:hidden}
+.stepper:focus-within{border-color:var(--accent)}
+.stepper-btn{border:0;border-radius:0;padding:0;background:transparent;color:inherit;font-size:15px;font-weight:700;display:grid;place-items:center;line-height:1}
+.stepper-btn:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
+.stepper input[type="number"]{width:100%;min-width:0;border:0;border-left:1px solid var(--line);border-right:1px solid var(--line);border-radius:0;background:transparent;color:inherit;font:inherit;text-align:center;padding:8px 4px;outline:none;-moz-appearance:textfield;appearance:textfield}
+.stepper input[type="number"]::-webkit-outer-spin-button,.stepper input[type="number"]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+
 
