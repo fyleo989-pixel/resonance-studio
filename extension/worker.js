@@ -959,9 +959,11 @@ async function handle(m, sender) {
         if (existing.state !== 'failed') return {state:existing.state};
       }
       const prepared = await message(tab.id,{action:'prepare', allowGeneric},expectedOrigin);
+      const promptNorm = (m.prompt + (fileFallbackText ? '\n' + fileFallbackText : '')).replace(/[\s\u200b]+/g, '');
       const job = {
         scope,tabId:tab.id,original:prepared.path,
         bound:isProvisionalPath(prepared.path) ? '' : prepared.path,
+        promptNorm,
         state:'prepared',started:Date.now(),text:'',stableSince:0,lastState:'prepared'
       };
       await put(jobKey,job);
@@ -996,13 +998,20 @@ async function handle(m, sender) {
       const job = await get(jobKey);
       if (!job || job.scope !== scope || job.tabId !== tab.id) throw Error('原回合連線已遺失，請手動貼回答案');
       if (job.state === 'complete') return {state:'complete',text:job.text,images:job.images || undefined};
-      const result = await message(tab.id,{action:'poll',job:m.job,bound:job.bound,allowGeneric},expectedOrigin);
+      const result = await message(tab.id,{action:'poll',job:m.job,bound:job.bound,promptNorm:job.promptNorm || '',allowGeneric},expectedOrigin);
+      // 雙重把關：若回傳文字去空白後（>= 6 字）只是本回合送出的提示詞子字串且無圖片，絕不誤當成 AI 回答
+      const normCandidate = (result.text || '').replace(/[\s\u200b]+/g, '');
+      const imgCount = Number(result.imageCount) || 0;
+      if (result.state === 'candidate' && imgCount === 0 && job.promptNorm && normCandidate.length >= 6 && job.promptNorm.includes(normCandidate)) {
+        result.state = 'waiting';
+        result.text = '';
+        result.reason = 'response-not-found';
+      }
       if (result.path && !isProvisionalPath(result.path) && isProvisionalPath(job.bound)) {
         job.bound = result.path;
       }
       const now = Date.now();
       const imgSig = result.imageSignature || '';
-      const imgCount = Number(result.imageCount) || 0;
       if (result.text !== job.text || imgSig !== (job.imageSignature || '') || result.state !== 'candidate' || job.lastState !== 'candidate' || !job.stableSince) {
         job.stableSince = now;
       }

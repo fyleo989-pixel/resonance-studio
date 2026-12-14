@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "共鳴 Web 連接器",
-  "version": "0.9.1",
+  "version": "0.9.7",
   "description": "將共鳴網站的回合、常駐知識庫、Remote MCP 資料與圖片送至 11 大主流與自訂 AI 網頁，並收回回答與圖片。",
   "permissions": [
     "storage",

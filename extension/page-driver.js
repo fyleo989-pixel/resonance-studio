@@ -991,17 +991,33 @@ export async function runPageAction(m) {
       .trim();
   }
 
-  function isResonancePromptText(str) {
+  function isResonancePromptText(str, promptNorm = '') {
     const t = String(str || '').trim();
     if (!t) return false;
-    return /^(?:〔共鳴回合\s|接續我們在《共鳴》的同一個討論|你是《共鳴》的平等討論參與者|請以繁體中文獨立回答以下問題|接續我們的對話，請以繁體中文獨立回答)/.test(t) ||
-      t.includes('〔共鳴回合 ') ||
-      t.includes('自你上次發言後的新進展：');
+    if (/^(?:〔共鳴回合\s|接續我們在《共鳴》的同一個討論|你是《共鳴》的平等討論參與者|請以繁體中文獨立回答以下問題|接續我們的對話，請以繁體中文獨立回答|討論紀錄：\s*(?:尚無其他意見)?$|尚無其他意見$|常駐知識庫與\s*MCP\s*資料)/.test(t)) {
+      return true;
+    }
+    if (t.includes('〔共鳴回合 ') ||
+        t.includes('自你上次發言後的新進展：') ||
+        t.includes('常駐知識庫與 MCP 資料（所有參與 AI 共享）：') ||
+        t.includes('【最新附加檔案正文：') ||
+        t.includes('【AI 生成圖片接力】')) {
+      return true;
+    }
+    // 終極防呆：若候選文字去空白後（>= 6 字）完完全全是本回合送給 AI 的提示詞子字串，
+    // 100% 必為誤掃使用者氣泡內的段落碎片（例如「討論紀錄：尚無其他意見」），絕非 AI 回答！
+    if (promptNorm && typeof promptNorm === 'string') {
+      const candNorm = normal(t);
+      if (candNorm.length >= 6 && promptNorm.includes(candNorm)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function liftToUserTurn(anchor) {
     if (!anchor) return null;
-    return anchor.closest?.('article, [data-testid^="conversation-turn"], [data-turn="user"], [data-message-author-role="user"], user-query, [data-testid="user-message"]') || anchor;
+    return anchor.closest?.('article, section[data-turn="user"], [data-testid^="conversation-turn"], [data-turn="user"], [data-message-author-role="user"], user-query, [data-testid="user-message"]') || anchor;
   }
 
   function isUserTurnNode(el, userTurn) {
@@ -1390,7 +1406,7 @@ export async function runPageAction(m) {
     return deepest.at(-1) || all.at(-1);
   }
 
-  function findFallbackAnswersAfter(anchor, job) {
+  function findFallbackAnswersAfter(anchor, job, promptNorm = '') {
     const comp = composer().element;
     const userTurn = liftToUserTurn(anchor);
     const scope = [...document.querySelectorAll('main')].find(m => containsCrossingShadow(m, userTurn)) || document.body;
@@ -1403,10 +1419,12 @@ export async function runPageAction(m) {
       .filter(validCandidate);
     if (turns.length) return turns;
     // 備援 2：找 userTurn 之後的 markdown / prose 回答區塊
-    const blocks = queryIn(scope, '.markdown, .prose, .standard-markdown, message-content')
+    const blocks = queryIn(scope, '.markdown, .markdown-body, .ds-markdown, .prose, .standard-markdown, message-content')
       .filter(validCandidate);
     if (blocks.length) return blocks;
-    // 備援 3：只從完整 userTurn 往上找後續兄弟節點（絕不掃描使用者氣泡內的 <p> 兄弟節點！）
+    // 備援 3：若已知主流平台仍在串流生成且尚未渲染出回答容器，先等待而非急著掃兄弟節點
+    if (configuration[host] && first(config.stop)) return [];
+    // 只從完整 userTurn 往上找後續兄弟節點（絕不掃描使用者氣泡內的 <p> 兄弟節點！）
     let cur = userTurn;
     while (cur && cur !== scope && cur !== document.body) {
       const nextSiblings = [];
@@ -1415,7 +1433,7 @@ export async function runPageAction(m) {
         if (validCandidate(sib)) {
           const sibText = extractText(sib);
           const sibMedia = collectAnswerMedia(sib);
-          if ((sibText.length > 0 && !isDisclaimerText(sibText) && !isResonancePromptText(sibText)) ||
+          if ((sibText.length > 0 && !isDisclaimerText(sibText) && !isResonancePromptText(sibText, promptNorm)) ||
               sibMedia.images.length > 0 || sibMedia.pendingCount > 0) {
             nextSiblings.push(sib);
           }
@@ -2015,19 +2033,20 @@ export async function runPageAction(m) {
         };
       }
     }
+    const promptNorm = typeof m.promptNorm === 'string' ? m.promptNorm : '';
     const userTurn = liftToUserTurn(anchor);
     let followingAnswers = list(config.answers).filter(el =>
       isAfter(userTurn, el) && !isUserTurnNode(el, userTurn) && !isFooterOrDisclaimer(el) && !hasJobInRoots(el, m.job)
     );
     let answerMode = 'selector';
     if (!followingAnswers.length) {
-      followingAnswers = findFallbackAnswersAfter(userTurn, m.job);
+      followingAnswers = findFallbackAnswersAfter(userTurn, m.job, promptNorm);
       answerMode = 'fallback';
     }
     const nonEmptyAnswers = followingAnswers.filter(el => {
       if (isFooterOrDisclaimer(el) || isUserTurnNode(el, userTurn)) return false;
       const t = extractText(el);
-      if (t.length > 0 && !isDisclaimerText(t) && !isResonancePromptText(t)) return true;
+      if (t.length > 0 && !isDisclaimerText(t) && !isResonancePromptText(t, promptNorm)) return true;
       const md = collectAnswerMedia(el);
       return md.images.length > 0 || md.pendingCount > 0;
     });
@@ -2048,7 +2067,7 @@ export async function runPageAction(m) {
       };
     }
     const rawText = extractText(answer);
-    const text = (isDisclaimerText(rawText) || isResonancePromptText(rawText)) ? '' : rawText;
+    const text = (isDisclaimerText(rawText) || isResonancePromptText(rawText, promptNorm)) ? '' : rawText;
     const answerScope = findAnswerContainer(answer);
     const media = collectAnswerMedia(answer);
     const hasComplete = completed(answerScope || answer, userTurn);
