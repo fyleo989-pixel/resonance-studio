@@ -1,6 +1,6 @@
 (() => {
   if (window.top !== window) return;
-  const actions = new Set(['hello','diagnostics','listTabs','open','focus','focusSelf','probe','send','poll','fetchUrl','apiChat']);
+  const actions = new Set(['hello','diagnostics','listTabs','open','focus','focusSelf','probe','send','poll','fetchUrl','apiChat','mcp']);
   window.addEventListener('message', async event => {
     const m = event.data;
     if (event.source !== window || event.origin !== location.origin ||
@@ -13,16 +13,25 @@
       job: m.job,
       prompt: m.prompt,
       url: typeof m.url === 'string' ? m.url : undefined,
+      targetUrl: typeof m.targetUrl === 'string' ? m.targetUrl : undefined,
+      customAis: Array.isArray(m.customAis) ? m.customAis : undefined,
       resumeUrl: typeof m.resumeUrl === 'string' ? m.resumeUrl : undefined,
       resetTab: Boolean(m.resetTab),
       pinnedTabId: Number.isInteger(m.pinnedTabId) ? m.pinnedTabId : undefined,
       images: Array.isArray(m.images) ? m.images : undefined,
       files: Array.isArray(m.files) ? m.files : undefined,
+      fileFallbackText: typeof m.fileFallbackText === 'string' ? m.fileFallbackText : undefined,
       apiKey: typeof m.apiKey === 'string' ? m.apiKey : undefined,
+      apiBaseUrl: typeof m.apiBaseUrl === 'string' ? m.apiBaseUrl : undefined,
       model: typeof m.model === 'string' ? m.model : undefined,
       apiMessages: Array.isArray(m.apiMessages) ? m.apiMessages : undefined,
       systemPrompt: typeof m.systemPrompt === 'string' ? m.systemPrompt : undefined,
-      recoveryTabId: Number.isInteger(m.recoveryTabId) ? m.recoveryTabId : undefined
+      recoveryTabId: Number.isInteger(m.recoveryTabId) ? m.recoveryTabId : undefined,
+      op: typeof m.op === 'string' ? m.op : undefined,
+      token: typeof m.token === 'string' ? m.token : undefined,
+      uri: typeof m.uri === 'string' ? m.uri : undefined,
+      name: typeof m.name === 'string' ? m.name : undefined,
+      arguments: m.arguments && typeof m.arguments === 'object' ? m.arguments : undefined
     };
     try {
       const result = await chrome.runtime.sendMessage(request);

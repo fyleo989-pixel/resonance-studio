@@ -157,7 +157,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.9.0', steps: localDiagnostics, connector: result.entries
+      website: '0.9.1', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -198,6 +198,9 @@ for (const ai of builtinProviders) availableTabs[ai] = [];
 let moreAisOpen = false;
 const expandedAiSettings = new Set();
 let dragInsertAfter = false;
+let lastMsgRoomId = '';
+let lastMsgCount = -1;
+let lastMsgRef = null;
 let working = false;
 let execution = 0;
 let draftUrls = [];
@@ -568,10 +571,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.9.0') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.9.0 以啟用 Remote MCP 連線與常駐知識庫）';
+    if (connection && compareVersion(connectorVersion, '0.9.1') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.9.1 啟用完整 MCP 轉發）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.9.0';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.9.1';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -1002,13 +1005,7 @@ function render() {
     if (item.pinned) row.append(node('span', 'room-pin-mark', '📌'));
     $('rooms').append(row);
   }
-  $('messages').replaceChildren();
-  if (!r.messages.length) {
-    const empty = node('div', 'empty');
-    empty.append(node('b', '', '共鳴'), node('p', '', '提出一個問題，或附上網站與圖片，讓三位 AI 依序交流觀點。'));
-    $('messages').append(empty);
-  }
-  for (const message of r.messages) {
+  function buildMessageArticle(message) {
     const sp = speakerStyles[message.ai] || {badge: (message.ai || '?').slice(0, 2), cls: 'ai-other'};
     const article = node('article', 'message ' + sp.cls + (message.ai === '你' ? ' user' : ''));
 
@@ -1053,7 +1050,7 @@ function render() {
     meta.append(titleWrap, actions);
     const body = node('div', message.ai === '你' ? 'body' : 'body md-body');
 
-    // 若是 AI 生成圖片，優先直接顯示在該則回覆最上方，不被文字擠到最底部
+    // 若是 AI 生成圖片，優先直接顯示在該則回覆最上方，並使用輕量縮圖加速渲染（點圖燈箱與下載維持高畫質原檔）
     if (isAiImg) {
       const grid = node('div', 'gen-img-grid gen-img-top' + (imgList.length === 1 ? ' single' : ''));
       for (const img of imgList) {
@@ -1061,7 +1058,9 @@ function render() {
         const previewSrc = img.thumbUrl || img.dataUrl;
         const card = node('div', 'gen-img-card');
         const preview = node('img', 'gen-img-preview');
-        preview.src = fullSrc;
+        preview.src = previewSrc;
+        preview.loading = 'lazy';
+        preview.decoding = 'async';
         preview.alt = img.alt || img.name || (message.ai + ' 生成圖片');
         preview.onclick = () => openImageModal(fullSrc, img.name || (message.ai + '-image.webp'));
         const bar = node('div', 'gen-img-bar');
@@ -1119,6 +1118,8 @@ function render() {
           const fullSrc = img.dataUrl || img.thumbUrl;
           const thumb = node('img', 'msg-thumb');
           thumb.src = img.thumbUrl || img.dataUrl;
+          thumb.loading = 'lazy';
+          thumb.decoding = 'async';
           thumb.alt = img.name || '附加圖片';
           thumb.style.cursor = 'zoom-in';
           thumb.onclick = () => openImageModal(fullSrc, img.name || '附加圖片');
@@ -1129,9 +1130,32 @@ function render() {
     }
     bubble.append(meta, body);
     article.append(pin, bubble);
-    $('messages').append(article);
+    return article;
   }
-  $('messages').scrollTop = $('messages').scrollHeight;
+
+  // 僅在切換討論室或訊息實際變動時更新對話區，避免操作右側設定或背景同步時重建整頁 DOM 導致卡頓
+  const curLastRef = r.messages.length ? r.messages[r.messages.length - 1] : null;
+  const sameRoom = lastMsgRoomId === r.id;
+  if (!sameRoom || r.messages.length < lastMsgCount || (r.messages.length === lastMsgCount && curLastRef !== lastMsgRef)) {
+    $('messages').replaceChildren();
+    if (!r.messages.length) {
+      const empty = node('div', 'empty');
+      empty.append(node('b', '', '共鳴'), node('p', '', '提出一個問題，或附上網站與圖片，讓多位 AI 依序交流觀點。'));
+      $('messages').append(empty);
+    } else {
+      const nodes = r.messages.map(buildMessageArticle);
+      $('messages').append(...nodes);
+    }
+    $('messages').scrollTop = $('messages').scrollHeight;
+  } else if (r.messages.length > lastMsgCount) {
+    if (lastMsgCount === 0) $('messages').replaceChildren();
+    const added = r.messages.slice(lastMsgCount).map(buildMessageArticle);
+    $('messages').append(...added);
+    $('messages').scrollTop = $('messages').scrollHeight;
+  }
+  lastMsgRoomId = r.id;
+  lastMsgCount = r.messages.length;
+  lastMsgRef = curLastRef;
   $('participants').replaceChildren();
   const activeAis = r.order.filter(ai => r.participants.includes(ai));
   const inactiveAis = r.order.filter(ai => !r.participants.includes(ai));
