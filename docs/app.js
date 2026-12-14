@@ -157,7 +157,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.9.1', steps: localDiagnostics, connector: result.entries
+      website: '0.9.2', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -1156,6 +1156,7 @@ function render() {
   lastMsgRoomId = r.id;
   lastMsgCount = r.messages.length;
   lastMsgRef = curLastRef;
+  scheduleScrollFabUpdate();
   $('participants').replaceChildren();
   const activeAis = r.order.filter(ai => r.participants.includes(ai));
   const inactiveAis = r.order.filter(ai => !r.participants.includes(ai));
@@ -3426,6 +3427,63 @@ if (typeof document !== 'undefined' && document.addEventListener) {
   });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRoomMenu(); });
 }
+
+let scrollFabRaf = 0;
+function updateScrollFab() {
+  scrollFabRaf = 0;
+  const el = $('messages');
+  const fab = $('scrollFab');
+  if (!el || !fab) return;
+  const maxScroll = (el.scrollHeight || 0) - (el.clientHeight || 0);
+  const canScroll = maxScroll > 80;
+  fab.hidden = !canScroll;
+  if (!canScroll) return;
+  const topBtn = $('scrollTop');
+  const botBtn = $('scrollBottom');
+  if (topBtn) topBtn.classList?.toggle('at-edge', (el.scrollTop || 0) <= 40);
+  if (botBtn) botBtn.classList?.toggle('at-edge', maxScroll - (el.scrollTop || 0) <= 40);
+}
+function scheduleScrollFabUpdate() {
+  if (typeof requestAnimationFrame === 'function') {
+    if (!scrollFabRaf) scrollFabRaf = requestAnimationFrame(updateScrollFab);
+  } else {
+    updateScrollFab();
+  }
+}
+function jumpMessagesToBottom() {
+  const el = $('messages');
+  if (!el) return;
+  if (typeof el.scrollTo === 'function') {
+    el.scrollTo({top: el.scrollHeight, behavior: 'smooth'});
+  } else {
+    el.scrollTop = el.scrollHeight;
+  }
+  // 因應 content-visibility: auto 展開長訊息高度，補一次到底部確保精準停在最底端
+  setTimeout(() => {
+    if ($('messages')) {
+      $('messages').scrollTop = $('messages').scrollHeight;
+      updateScrollFab();
+    }
+  }, 220);
+}
+function jumpMessagesToTop() {
+  const el = $('messages');
+  if (!el) return;
+  if (typeof el.scrollTo === 'function') {
+    el.scrollTo({top: 0, behavior: 'smooth'});
+  } else {
+    el.scrollTop = 0;
+  }
+}
+if ($('scrollBottom')) $('scrollBottom').onclick = jumpMessagesToBottom;
+if ($('scrollTop')) $('scrollTop').onclick = jumpMessagesToTop;
+if ($('messages')?.addEventListener) {
+  $('messages').addEventListener('scroll', scheduleScrollFabUpdate, {passive: true});
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('resize', scheduleScrollFabUpdate, {passive: true});
+}
+
 render();
 if (data.run) {
   status('已恢復上次進度，可繼續讀回');
