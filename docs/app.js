@@ -157,7 +157,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.9.4', steps: localDiagnostics, connector: result.entries
+      website: '0.9.5', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -3045,15 +3045,49 @@ if ($('fileInput')) {
   };
 }
 if ($('question')?.addEventListener) {
-  let questionComposing = false;
-  $('question').addEventListener('compositionstart', () => { questionComposing = true; });
-  $('question').addEventListener('compositionend', () => { questionComposing = false; });
+  let lastCandidateNavAt = 0;
+  let pendingImeSubmit = false;
+  let pendingImeTimer = 0;
+  const triggerQuestionSubmit = () => {
+    pendingImeSubmit = false;
+    if (pendingImeTimer) { clearTimeout(pendingImeTimer); pendingImeTimer = 0; }
+    if (data.run) return;
+    const q = $('question');
+    if (q) {
+      // 若瀏覽器在落地瞬間多插了一個尾端換行，順手去掉再送出
+      q.value = q.value.replace(/\r?\n$/, '');
+    }
+    $('start')?.onclick?.();
+  };
+  $('question').addEventListener('compositionend', () => {
+    if (!pendingImeSubmit) return;
+    setTimeout(triggerQuestionSubmit, 0);
+  });
   $('question').addEventListener('keydown', e => {
-    if (e.key !== 'Enter') return;
-    // Shift+Enter 保留換行；中文輸入法選字確認中（IME composing）不觸發送出
-    if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || questionComposing || e.keyCode === 229) return;
-    e.preventDefault();
-    if (!data.run) $('start')?.onclick?.();
+    // 記錄方向鍵／選字鍵操作，避免微軟新注音選字窗按 Enter 確認候選字時誤送出
+    if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'PageDown', 'PageUp'].includes(e.key) ||
+        ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      lastCandidateNavAt = Date.now();
+      return;
+    }
+    const isEnter = e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
+    if (!isEnter) return;
+    // Shift+Enter 換行
+    if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    const inIme = Boolean(e.isComposing || e.key === 'Process' || e.keyCode === 229);
+    if (!inIme) {
+      e.preventDefault();
+      triggerQuestionSubmit();
+      return;
+    }
+    // 新注音組字中按 Enter：若剛在選字窗用方向鍵選字（1.5 秒內），本次 Enter 僅確認選字；
+    // 否則讓新注音先將組字內容落地，隨即自動送出！
+    if (Date.now() - lastCandidateNavAt < 1500) return;
+    pendingImeSubmit = true;
+    if (pendingImeTimer) clearTimeout(pendingImeTimer);
+    pendingImeTimer = setTimeout(() => {
+      if (pendingImeSubmit) triggerQuestionSubmit();
+    }, 90);
   });
   $('question').addEventListener('paste', e => {
     const items = [...(e.clipboardData?.items || [])];
