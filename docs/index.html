@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.8.3">
+<link rel="stylesheet" href="style.css?v=0.9.0">
 </head>
 <body>
 <div class="layout">
@@ -18,9 +18,9 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.8.3" download>下載 Edge 連接器 v0.8.3</a>
+<a href="connector.zip?v=0.9.0" download>下載 Edge 連接器 v0.9.0</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.8.3</small>
+<small>共鳴 Web · v0.9.0</small>
 </div>
 </aside>
 <main>
@@ -127,6 +127,35 @@
 </div>
 <div id="extraApiGroups"></div>
 </details>
+<details id="knowledgeSettings" class="panel-group">
+<summary>📚 常駐知識庫與 MCP <span id="knowledgeBadge" class="kb-badge" hidden></span></summary>
+<div class="panel-group-body">
+<p class="muted">設定一次即可跨討論室自動提供給所有 AI（含不支援 MCP 的網頁版 AI），不用再重複貼網址。</p>
+<div class="kb-subhead">
+<strong>🌐 常駐網址書籤</strong>
+<button id="refreshAllPinnedUrls" class="mini-btn" type="button" title="重新抓取所有已啟用的常駐網址">↻ 全部更新</button>
+</div>
+<div class="kb-form">
+<input id="pinnedUrlTitle" type="text" maxlength="50" placeholder="名稱（選填，例如 月下角色索引）">
+<input id="pinnedUrlInput" type="url" placeholder="網址，例如 https://.../llms.txt">
+<button id="addPinnedUrl" class="secondary" type="button">＋ 儲存常駐網址</button>
+</div>
+<div id="pinnedUrlList" class="kb-list"></div>
+<hr>
+<div class="kb-subhead">
+<strong>🔌 Remote MCP 連線</strong>
+<span class="muted kb-mini">Streamable HTTP</span>
+</div>
+<div class="kb-form">
+<input id="mcpName" type="text" maxlength="40" placeholder="伺服器名稱，例如 公司知識庫">
+<input id="mcpUrl" type="url" placeholder="MCP 網址（https://... 或 http://localhost:...）">
+<input id="mcpToken" type="password" autocomplete="off" placeholder="Bearer Token / API Key（選填，僅存本機）">
+<button id="addMcpServer" class="secondary" type="button">＋ 新增並探索 MCP</button>
+</div>
+<div id="mcpServerList" class="kb-list"></div>
+<div id="mcpToolResults" class="kb-list"></div>
+</div>
+</details>
 <details id="memorySettings" class="panel-group" open>
 <summary>專案背景與決策備註</summary>
 <div class="panel-group-body">
@@ -155,6 +184,6 @@
 <button id="roomMenuRename" class="room-menu-item" type="button" role="menuitem">✏️ 重新命名</button>
 <button id="roomMenuDelete" class="room-menu-item danger" type="button" role="menuitem">🗑️ 刪除討論室</button>
 </div>
-<script src="app.js?v=0.8.3"></script>
+<script src="app.js?v=0.9.0"></script>
 </body>
 </html>

@@ -55,11 +55,64 @@ const speakerStyles = {
 const key = 'resonance-pages-v1';
 const apiStorageKey = 'resonance-api-config-v1';
 const customAiStorageKey = 'resonance-custom-ais-v1';
+const knowledgeStorageKey = 'resonance-knowledge-v1';
+const mcpTokensStorageKey = 'resonance-mcp-tokens-v1';
 const pending = new Map();
 const MAX_CONTEXT_CHARS = 12000;
 const MAX_SINGLE_MSG_CHARS = 2400;
 const MAX_TOTAL_URL_CHARS = 6000;
 const MAX_SINGLE_URL_CHARS = 3000;
+const MAX_KNOWLEDGE_CHARS = 14000;
+const MAX_SINGLE_KNOWLEDGE_CHARS = 5000;
+const PINNED_URL_TTL_MS = 15 * 60 * 1000;
+
+let knowledge = {pinnedUrls: [], mcpServers: [], mcpSnippets: []};
+try {
+  const savedKb = JSON.parse(localStorage.getItem(knowledgeStorageKey));
+  if (savedKb && typeof savedKb === 'object') {
+    knowledge = {
+      pinnedUrls: Array.isArray(savedKb.pinnedUrls) ? savedKb.pinnedUrls.filter(x => x && typeof x.url === 'string') : [],
+      mcpServers: Array.isArray(savedKb.mcpServers) ? savedKb.mcpServers.filter(x => x && typeof x.url === 'string') : [],
+      mcpSnippets: Array.isArray(savedKb.mcpSnippets) ? savedKb.mcpSnippets.filter(x => x && typeof x.text === 'string') : []
+    };
+  }
+} catch {}
+let mcpTokens = {};
+try {
+  const savedTokens = JSON.parse(localStorage.getItem(mcpTokensStorageKey));
+  if (savedTokens && typeof savedTokens === 'object') mcpTokens = savedTokens;
+} catch {}
+function saveKnowledge() {
+  try {
+    const safe = {
+      pinnedUrls: (knowledge.pinnedUrls || []).slice(0, 30).map(u => ({
+        id: u.id, title: u.title || '', url: u.url, enabled: u.enabled !== false,
+        text: (u.text || '').slice(0, 12000), fetchedAt: Number(u.fetchedAt) || 0, error: u.error || ''
+      })),
+      mcpServers: (knowledge.mcpServers || []).slice(0, 15).map(s => ({
+        id: s.id, name: s.name || '', url: s.url, enabled: s.enabled !== false,
+        serverInfo: s.serverInfo || null,
+        lastSyncAt: Number(s.lastSyncAt) || 0,
+        lastError: s.lastError || '',
+        resources: Array.isArray(s.resources) ? s.resources.slice(0, 60).map(r => ({
+          uri: r.uri, name: r.name || r.uri, description: r.description || '',
+          enabled: Boolean(r.enabled), text: (r.text || '').slice(0, 12000), fetchedAt: Number(r.fetchedAt) || 0
+        })) : [],
+        tools: Array.isArray(s.tools) ? s.tools.slice(0, 50).map(t => ({
+          name: t.name, description: t.description || ''
+        })) : []
+      })),
+      mcpSnippets: (knowledge.mcpSnippets || []).slice(0, 20).map(sn => ({
+        id: sn.id, serverName: sn.serverName || '', toolName: sn.toolName || '',
+        enabled: sn.enabled !== false, text: (sn.text || '').slice(0, 12000), createdAt: Number(sn.createdAt) || 0
+      }))
+    };
+    localStorage.setItem(knowledgeStorageKey, JSON.stringify(safe));
+  } catch {}
+}
+function saveMcpTokens() {
+  try { localStorage.setItem(mcpTokensStorageKey, JSON.stringify(mcpTokens)); } catch {}
+}
 
 let customAis = [];
 try {
@@ -104,7 +157,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.8.3', steps: localDiagnostics, connector: result.entries
+      website: '0.9.0', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -298,6 +351,41 @@ function validate(input) {
     }
     if (added) saveCustomAis();
   }
+  if (input.knowledge && typeof input.knowledge === 'object') {
+    const k = input.knowledge;
+    let changed = false;
+    if (Array.isArray(k.pinnedUrls)) {
+      const seenUrl = new Set(knowledge.pinnedUrls.map(x => x.url));
+      for (const u of k.pinnedUrls) {
+        if (u && typeof u.url === 'string' && !seenUrl.has(u.url)) {
+          knowledge.pinnedUrls.push({
+            id: u.id || uuid(), title: u.title || u.url, url: u.url,
+            enabled: u.enabled !== false, text: typeof u.text === 'string' ? u.text.slice(0, 12000) : '',
+            fetchedAt: Number(u.fetchedAt) || 0, error: ''
+          });
+          seenUrl.add(u.url);
+          changed = true;
+        }
+      }
+    }
+    if (Array.isArray(k.mcpServers)) {
+      const seenMcp = new Set(knowledge.mcpServers.map(x => x.url));
+      for (const s of k.mcpServers) {
+        if (s && typeof s.url === 'string' && !seenMcp.has(s.url)) {
+          knowledge.mcpServers.push({
+            id: s.id || uuid(), name: s.name || s.url, url: s.url,
+            enabled: s.enabled !== false, serverInfo: s.serverInfo || null,
+            lastSyncAt: Number(s.lastSyncAt) || 0, lastError: '',
+            resources: Array.isArray(s.resources) ? s.resources : [],
+            tools: Array.isArray(s.tools) ? s.tools : []
+          });
+          seenMcp.add(s.url);
+          changed = true;
+        }
+      }
+    }
+    if (changed) saveKnowledge();
+  }
   const validAis = allProviders();
   const rooms = input.rooms.map((r, idx) => {
     if (typeof r.id !== 'string' || typeof r.name !== 'string' ||
@@ -480,10 +568,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.8.3') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.8.3 修復 Gemini／Claude 傳遞 txt 檔）';
+    if (connection && compareVersion(connectorVersion, '0.9.0') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.9.0 以啟用 Remote MCP 連線與常駐知識庫）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.8.3';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.9.0';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -1424,10 +1512,419 @@ function render() {
   $('flowHint').textContent = r.flow === 'independent' ? '同一問題，各自回答一次' : '依所選順序交流觀點';
   renderApiInputs();
   renderAttachments();
+  renderKnowledgePanel();
+}
+
+function buildPinnedKnowledgeText(budget = MAX_KNOWLEDGE_CHARS) {
+  const blocks = [];
+  let remaining = budget;
+  const pushBlock = (header, body) => {
+    const text = (body || '').trim();
+    if (!text || remaining <= 200) return;
+    const take = Math.min(MAX_SINGLE_KNOWLEDGE_CHARS, remaining);
+    const excerpt = text.slice(0, take);
+    remaining -= excerpt.length;
+    blocks.push(header + '\n' + excerpt + (text.length > take ? '\n…（內容已截斷以控管長度）' : ''));
+  };
+
+  for (const u of knowledge.pinnedUrls || []) {
+    if (!u || !u.enabled) continue;
+    const label = u.title ? (u.title + ' — ' + u.url) : u.url;
+    if (u.text && u.text.trim()) {
+      pushBlock('【常駐參考網址：' + label + '】', u.text);
+    } else if (remaining > 120) {
+      blocks.push('【常駐參考網址】' + label);
+      remaining -= label.length + 20;
+    }
+  }
+  for (const s of knowledge.mcpServers || []) {
+    if (!s || !s.enabled) continue;
+    for (const res of s.resources || []) {
+      if (!res || !res.enabled || !res.text) continue;
+      pushBlock('【MCP 資源：' + (s.name || s.url) + ' / ' + (res.name || res.uri) + '】', res.text);
+    }
+  }
+  for (const sn of knowledge.mcpSnippets || []) {
+    if (!sn || !sn.enabled || !sn.text) continue;
+    pushBlock('【MCP 工具結果：' + (sn.serverName || 'MCP') + ' · ' + (sn.toolName || 'tool') + '】', sn.text);
+  }
+  return blocks.length ? ('常駐知識庫與 MCP 資料（所有參與 AI 共享）：\n' + blocks.join('\n\n')) : '';
+}
+
+function countActiveKnowledgeItems() {
+  let n = 0;
+  for (const u of knowledge.pinnedUrls || []) if (u?.enabled) n++;
+  for (const s of knowledge.mcpServers || []) {
+    if (!s?.enabled) continue;
+    for (const r of s.resources || []) if (r?.enabled) n++;
+  }
+  for (const sn of knowledge.mcpSnippets || []) if (sn?.enabled) n++;
+  return n;
+}
+
+async function fetchPinnedUrlItem(item, silent = false) {
+  if (!item || !item.url) return false;
+  if (!connection) {
+    if (!silent) status('請先連線 Edge 連接器，才能自動抓取常駐網址內容');
+    return false;
+  }
+  item.fetching = true;
+  item.error = '';
+  renderKnowledgePanel();
+  try {
+    const res = await rpc('fetchUrl', {url: item.url}, 16000);
+    if (!item.customTitle && res.title) item.title = res.title;
+    item.text = (res.text || '').slice(0, 12000);
+    item.fetchedAt = Date.now();
+    item.error = '';
+    saveKnowledge();
+    if (!silent) status('已更新常駐網址「' + (item.title || item.url) + '」（' + item.text.length + ' 字）');
+    return true;
+  } catch (err) {
+    item.error = err.message || '抓取失敗';
+    saveKnowledge();
+    if (!silent) status('常駐網址更新失敗：' + item.error);
+    return false;
+  } finally {
+    item.fetching = false;
+    renderKnowledgePanel();
+  }
+}
+
+async function refreshStalePinnedKnowledge(forceAll = false) {
+  if (!connection) return;
+  const now = Date.now();
+  const targets = (knowledge.pinnedUrls || []).filter(u =>
+    u && u.enabled && (forceAll || !u.text || !u.fetchedAt || (now - u.fetchedAt) > PINNED_URL_TTL_MS)
+  );
+  if (!targets.length) return;
+  status('正在同步 ' + targets.length + ' 筆常駐網址最新內容…');
+  for (const item of targets) {
+    await fetchPinnedUrlItem(item, true);
+  }
+}
+
+async function discoverMcpServer(srv, silent = false) {
+  if (!srv || !srv.url) return false;
+  if (!connection) {
+    if (!silent) status('請先連線 Edge 連接器 v0.9.0 以上版本，才能連線 Remote MCP');
+    return false;
+  }
+  srv.busy = true;
+  srv.lastError = '';
+  renderKnowledgePanel();
+  try {
+    const token = mcpTokens[srv.id] || '';
+    const res = await rpc('mcp', {op: 'discover', url: srv.url, token}, 30000);
+    const prevByUri = new Map((srv.resources || []).map(r => [r.uri, r]));
+    srv.serverInfo = res.serverInfo || srv.serverInfo || null;
+    srv.resources = (res.resources || []).map(r => {
+      const old = prevByUri.get(r.uri);
+      return {
+        uri: r.uri,
+        name: r.name || r.uri,
+        description: r.description || '',
+        enabled: Boolean(old?.enabled),
+        text: old?.text || '',
+        fetchedAt: old?.fetchedAt || 0
+      };
+    });
+    srv.tools = (res.tools || []).map(t => ({
+      name: t.name,
+      description: t.description || ''
+    }));
+    srv.lastSyncAt = Date.now();
+    srv.lastError = '';
+    saveKnowledge();
+    if (!silent) {
+      status('MCP「' + (srv.name || srv.url) + '」連線成功：找到 ' + srv.resources.length + ' 個資源、' + srv.tools.length + ' 個工具');
+    }
+    return true;
+  } catch (err) {
+    srv.lastError = err.message || '連線失敗';
+    saveKnowledge();
+    if (!silent) status('MCP 連線失敗：' + srv.lastError);
+    return false;
+  } finally {
+    srv.busy = false;
+    renderKnowledgePanel();
+  }
+}
+
+async function readMcpResourceItem(srv, resItem, silent = false) {
+  if (!srv || !resItem) return false;
+  if (!connection) {
+    if (!silent) status('請先連線 Edge 連接器，才能讀取 MCP 資源');
+    return false;
+  }
+  resItem.fetching = true;
+  renderKnowledgePanel();
+  try {
+    const token = mcpTokens[srv.id] || '';
+    const out = await rpc('mcp', {op: 'readResource', url: srv.url, token, uri: resItem.uri}, 30000);
+    resItem.text = (out.text || '').slice(0, 12000);
+    resItem.fetchedAt = Date.now();
+    saveKnowledge();
+    if (!silent) status('已讀取 MCP 資源「' + (resItem.name || resItem.uri) + '」（' + resItem.text.length + ' 字）');
+    return true;
+  } catch (err) {
+    if (!silent) status('讀取 MCP 資源失敗：' + err.message);
+    return false;
+  } finally {
+    resItem.fetching = false;
+    renderKnowledgePanel();
+  }
+}
+
+async function callMcpToolItem(srv, toolName, rawArgs) {
+  if (!srv || !toolName) return;
+  if (!connection) return status('請先連線 Edge 連接器，才能執行 MCP 工具');
+  let args = {};
+  const trimmed = (rawArgs || '').trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return status('工具參數必須為 JSON 物件格式，例如 {"query":"..."}');
+      }
+      args = parsed;
+    } catch {
+      return status('工具參數 JSON 格式不正確，請檢查括號與引號');
+    }
+  }
+  srv.busy = true;
+  renderKnowledgePanel();
+  status('正在執行 MCP 工具：' + toolName + '…');
+  try {
+    const token = mcpTokens[srv.id] || '';
+    const out = await rpc('mcp', {op: 'callTool', url: srv.url, token, name: toolName, arguments: args}, 35000);
+    knowledge.mcpSnippets.unshift({
+      id: uuid(),
+      serverName: srv.name || srv.url,
+      toolName,
+      enabled: true,
+      text: (out.text || '').slice(0, 12000),
+      createdAt: Date.now()
+    });
+    knowledge.mcpSnippets = knowledge.mcpSnippets.slice(0, 20);
+    saveKnowledge();
+    status('已執行 MCP 工具「' + toolName + '」並加入常駐知識庫（' + (out.text || '').length + ' 字）');
+  } catch (err) {
+    status('MCP 工具執行失敗：' + err.message);
+  } finally {
+    srv.busy = false;
+    renderKnowledgePanel();
+  }
+}
+
+function renderKnowledgePanel() {
+  const badge = $('knowledgeBadge');
+  const activeCount = countActiveKnowledgeItems();
+  if (badge) {
+    badge.hidden = activeCount === 0;
+    badge.textContent = '已啟用 ' + activeCount;
+  }
+  const urlList = $('pinnedUrlList');
+  if (urlList) {
+    urlList.replaceChildren();
+    for (const item of knowledge.pinnedUrls || []) {
+      const card = node('div', 'kb-card');
+      const top = node('div', 'kb-card-top');
+      const checkLabel = node('label', 'kb-card-check');
+      const cb = node('input');
+      cb.type = 'checkbox';
+      cb.checked = item.enabled !== false;
+      cb.disabled = !!data.run;
+      cb.onchange = () => {
+        item.enabled = cb.checked;
+        saveKnowledge();
+        renderKnowledgePanel();
+        if (item.enabled && !item.text && connection) fetchPinnedUrlItem(item, false);
+      };
+      const titleSpan = node('span', '', item.title || item.url);
+      titleSpan.title = item.url;
+      checkLabel.append(cb, titleSpan);
+
+      const acts = node('div', 'kb-card-actions');
+      const refBtn = node('button', 'mini-btn', item.fetching ? '…' : '↻');
+      refBtn.type = 'button';
+      refBtn.title = '立即重新抓取最新內容';
+      refBtn.disabled = !!data.run || item.fetching || !connection;
+      refBtn.onclick = () => fetchPinnedUrlItem(item, false);
+      const delBtn = node('button', 'mini-btn', '×');
+      delBtn.type = 'button';
+      delBtn.title = '移除此常駐網址';
+      delBtn.disabled = !!data.run;
+      delBtn.onclick = () => {
+        knowledge.pinnedUrls = knowledge.pinnedUrls.filter(x => x.id !== item.id);
+        saveKnowledge();
+        renderKnowledgePanel();
+        status('已移除常駐網址');
+      };
+      acts.append(refBtn, delBtn);
+      top.append(checkLabel, acts);
+
+      const metaText = item.fetching ? '正在抓取內容…'
+        : item.error ? ('⚠ ' + item.error)
+        : item.text ? ('已快取 ' + item.text.length + ' 字' + (item.fetchedAt ? ' · ' + formatClockTime(item.fetchedAt) : ''))
+        : '尚未抓取（按 ↻ 或開始討論時自動抓）';
+      const meta = node('div', 'kb-card-meta', metaText);
+      meta.title = item.url;
+      card.append(top, meta);
+      urlList.append(card);
+    }
+  }
+
+  const srvList = $('mcpServerList');
+  if (srvList) {
+    srvList.replaceChildren();
+    for (const srv of knowledge.mcpServers || []) {
+      const card = node('div', 'kb-card');
+      const top = node('div', 'kb-card-top');
+      const checkLabel = node('label', 'kb-card-check');
+      const cb = node('input');
+      cb.type = 'checkbox';
+      cb.checked = srv.enabled !== false;
+      cb.disabled = !!data.run;
+      cb.onchange = () => {
+        srv.enabled = cb.checked;
+        saveKnowledge();
+        renderKnowledgePanel();
+      };
+      const nameSpan = node('span', '', '🔌 ' + (srv.name || srv.url));
+      nameSpan.title = srv.url;
+      checkLabel.append(cb, nameSpan);
+
+      const acts = node('div', 'kb-card-actions');
+      const syncBtn = node('button', 'mini-btn', srv.busy ? '…' : '探索');
+      syncBtn.type = 'button';
+      syncBtn.title = '重新連線並探索此 MCP 的資源與工具';
+      syncBtn.disabled = !!data.run || srv.busy || !connection;
+      syncBtn.onclick = () => discoverMcpServer(srv, false);
+      const delBtn = node('button', 'mini-btn', '×');
+      delBtn.type = 'button';
+      delBtn.title = '刪除此 MCP 伺服器';
+      delBtn.disabled = !!data.run;
+      delBtn.onclick = () => {
+        knowledge.mcpServers = knowledge.mcpServers.filter(x => x.id !== srv.id);
+        delete mcpTokens[srv.id];
+        saveMcpTokens();
+        saveKnowledge();
+        renderKnowledgePanel();
+        status('已移除 MCP 伺服器「' + (srv.name || srv.url) + '」');
+      };
+      acts.append(syncBtn, delBtn);
+      top.append(checkLabel, acts);
+
+      const infoText = srv.busy ? '正在連線 MCP…'
+        : srv.lastError ? ('⚠ ' + srv.lastError)
+        : srv.lastSyncAt ? ('資源 ' + (srv.resources?.length || 0) + ' · 工具 ' + (srv.tools?.length || 0) + ' · ' + formatClockTime(srv.lastSyncAt))
+        : '尚未探索（按「探索」取得資源與工具）';
+      const meta = node('div', 'kb-card-meta', infoText);
+      meta.title = srv.url;
+      card.append(top, meta);
+
+      if (Array.isArray(srv.resources) && srv.resources.length) {
+        card.append(node('div', 'kb-section-title', '常駐資源（勾選即自動注入所有 AI）'));
+        const resWrap = node('div', 'kb-res-list');
+        for (const rItem of srv.resources) {
+          const row = node('div', 'kb-res-row');
+          const rLabel = node('label');
+          const rCb = node('input');
+          rCb.type = 'checkbox';
+          rCb.checked = Boolean(rItem.enabled);
+          rCb.disabled = !!data.run || !srv.enabled;
+          rCb.onchange = () => {
+            rItem.enabled = rCb.checked;
+            saveKnowledge();
+            renderKnowledgePanel();
+            if (rItem.enabled && !rItem.text && connection) readMcpResourceItem(srv, rItem, false);
+          };
+          const rText = node('span', '', (rItem.name || rItem.uri) + (rItem.text ? '（' + rItem.text.length + '字）' : ''));
+          rText.title = (rItem.description ? rItem.description + '\n' : '') + rItem.uri;
+          rLabel.append(rCb, rText);
+          const rRef = node('button', 'mini-btn', rItem.fetching ? '…' : '↻');
+          rRef.type = 'button';
+          rRef.title = '重新讀取此 MCP 資源';
+          rRef.disabled = !!data.run || rItem.fetching || !connection;
+          rRef.onclick = () => readMcpResourceItem(srv, rItem, false);
+          row.append(rLabel, rRef);
+          resWrap.append(row);
+        }
+        card.append(resWrap);
+      }
+
+      if (Array.isArray(srv.tools) && srv.tools.length) {
+        const toolBox = node('div', 'kb-tool-box');
+        toolBox.append(node('div', 'kb-section-title', '呼叫工具並加入常駐資料'));
+        const toolSelect = node('select');
+        for (const t of srv.tools) {
+          const opt = node('option', '', t.name);
+          opt.value = t.name;
+          toolSelect.append(opt);
+        }
+        const descEl = node('div', 'kb-tool-desc', srv.tools[0]?.description || '');
+        toolSelect.onchange = () => {
+          const picked = srv.tools.find(t => t.name === toolSelect.value);
+          descEl.textContent = picked?.description || '';
+        };
+        const argsArea = node('textarea');
+        argsArea.rows = 2;
+        argsArea.placeholder = '選填 JSON 參數，例如 {"query": "關鍵字"}（無參數可留空）';
+        argsArea.disabled = !!data.run || srv.busy;
+        const runBtn = node('button', 'secondary', '▶ 執行工具並加入常駐');
+        runBtn.type = 'button';
+        runBtn.disabled = !!data.run || srv.busy || !connection;
+        runBtn.onclick = () => callMcpToolItem(srv, toolSelect.value, argsArea.value);
+        toolBox.append(toolSelect);
+        if (srv.tools.some(t => t.description)) toolBox.append(descEl);
+        toolBox.append(argsArea, runBtn);
+        card.append(toolBox);
+      }
+
+      srvList.append(card);
+    }
+  }
+
+  const snList = $('mcpToolResults');
+  if (snList) {
+    snList.replaceChildren();
+    for (const sn of knowledge.mcpSnippets || []) {
+      const card = node('div', 'kb-card');
+      const top = node('div', 'kb-card-top');
+      const label = node('label', 'kb-card-check');
+      const cb = node('input');
+      cb.type = 'checkbox';
+      cb.checked = sn.enabled !== false;
+      cb.disabled = !!data.run;
+      cb.onchange = () => {
+        sn.enabled = cb.checked;
+        saveKnowledge();
+        renderKnowledgePanel();
+      };
+      const nameSpan = node('span', '', '⚡ ' + (sn.toolName || 'MCP 結果'));
+      nameSpan.title = (sn.serverName || '') + '\n' + (sn.text || '').slice(0, 300);
+      label.append(cb, nameSpan);
+      const delBtn = node('button', 'mini-btn', '×');
+      delBtn.type = 'button';
+      delBtn.title = '移除此工具結果';
+      delBtn.disabled = !!data.run;
+      delBtn.onclick = () => {
+        knowledge.mcpSnippets = knowledge.mcpSnippets.filter(x => x.id !== sn.id);
+        saveKnowledge();
+        renderKnowledgePanel();
+      };
+      top.append(label, delBtn);
+      card.append(top, node('div', 'kb-card-meta', (sn.serverName || 'MCP') + ' · ' + (sn.text?.length || 0) + ' 字 · ' + formatClockTime(sn.createdAt)));
+      snList.append(card);
+    }
+  }
 }
 
 function backgroundText(r) {
-  return '專案背景：' + (r.memory || '無') + '\n決策備註：' + (r.decision || '無');
+  const base = '專案背景：' + (r.memory || '無') + '\n決策備註：' + (r.decision || '無');
+  const kb = buildPinnedKnowledgeText();
+  return kb ? (base + '\n\n' + kb) : base;
 }
 
 function lengthGuidance(replyLength) {
@@ -2392,39 +2889,52 @@ $('start').onclick = () => {
   }
   if (draftUrls.some(u => u.fetching)) return status('正在擷取網站內容，請稍候 1–2 秒再開始');
 
-  const rounds = r.flow === 'independent' ? 1 : clampRounds($('rounds')?.value || r.rounds);
-  if (r.flow !== 'independent') r.rounds = rounds;
-  const queue = [];
-  for (let round = 1; round <= rounds; round++) {
-    for (const ai of r.participants) queue.push({ai, round});
-  }
-  if (r.flow === 'return' && r.participants.length > 1) queue.push({ai: r.participants[0], round: rounds + 1});
-  const urlsSnapshot = draftUrls.map(({url, title, text, fetched}) => ({url, title, text, fetched}));
-  const imagesSnapshot = draftImages.map(({name, type, dataUrl, thumbUrl}) => ({id: uuid(), name, type, dataUrl, thumbUrl, fromAi: '你'}));
-  const filesSnapshot = draftFiles.map(({name, type, size, lastModified, attachedAt, dataUrl, textContent}) => ({name, type, size, lastModified, attachedAt, dataUrl, textContent}));
-  if (!r.sessionId) r.sessionId = uuid();
-  const workspace = r.reuseChats ? r.sessionId : uuid();
-  const userMsgIndex = r.messages.length;
-  data.run = {
-    roomId: r.id, workspace, question, flow: r.flow, mode: computeAggregateMode(r), queue, index: 0,
-    initialCount: r.messages.length, userMsgIndex, history: r.messages.slice(-8), tabs: {}, current: null, paused: false,
-    urls: urlsSnapshot, images: imagesSnapshot, sharedImages: imagesSnapshot.map(i => ({...i})), files: filesSnapshot,
-    imagesSent: {}, sentImageIds: {}, filesSent: {}
+  const launchDiscussion = () => {
+    const rounds = r.flow === 'independent' ? 1 : clampRounds($('rounds')?.value || r.rounds);
+    if (r.flow !== 'independent') r.rounds = rounds;
+    const queue = [];
+    for (let round = 1; round <= rounds; round++) {
+      for (const ai of r.participants) queue.push({ai, round});
+    }
+    if (r.flow === 'return' && r.participants.length > 1) queue.push({ai: r.participants[0], round: rounds + 1});
+    const urlsSnapshot = draftUrls.map(({url, title, text, fetched}) => ({url, title, text, fetched}));
+    const imagesSnapshot = draftImages.map(({name, type, dataUrl, thumbUrl}) => ({id: uuid(), name, type, dataUrl, thumbUrl, fromAi: '你'}));
+    const filesSnapshot = draftFiles.map(({name, type, size, lastModified, attachedAt, dataUrl, textContent}) => ({name, type, size, lastModified, attachedAt, dataUrl, textContent}));
+    if (!r.sessionId) r.sessionId = uuid();
+    const workspace = r.reuseChats ? r.sessionId : uuid();
+    const userMsgIndex = r.messages.length;
+    data.run = {
+      roomId: r.id, workspace, question, flow: r.flow, mode: computeAggregateMode(r), queue, index: 0,
+      initialCount: r.messages.length, userMsgIndex, history: r.messages.slice(-8), tabs: {}, current: null, paused: false,
+      urls: urlsSnapshot, images: imagesSnapshot, sharedImages: imagesSnapshot.map(i => ({...i})), files: filesSnapshot,
+      imagesSent: {}, sentImageIds: {}, filesSent: {}
+    };
+    r.messages.push({
+      ai: '你', text: question,
+      urls: urlsSnapshot.map(({url, title, fetched}) => ({url, title, fetched})),
+      files: filesSnapshot.map(({name, size, type}) => ({name, size, type})),
+      images: imagesSnapshot.map(({name, thumbUrl}) => ({name, thumbUrl}))
+    });
+    if (r.name === '新討論室') r.name = question.slice(0, 28);
+    touchRoom(r);
+    $('question').value = '';
+    draftUrls = [];
+    draftImages = [];
+    draftFiles = [];
+    if ($('urlBar')) $('urlBar').hidden = true;
+    try { save(); processRun(); } catch (e) { status(e.message); }
   };
-  r.messages.push({
-    ai: '你', text: question,
-    urls: urlsSnapshot.map(({url, title, fetched}) => ({url, title, fetched})),
-    files: filesSnapshot.map(({name, size, type}) => ({name, size, type})),
-    images: imagesSnapshot.map(({name, thumbUrl}) => ({name, thumbUrl}))
-  });
-  if (r.name === '新討論室') r.name = question.slice(0, 28);
-  touchRoom(r);
-  $('question').value = '';
-  draftUrls = [];
-  draftImages = [];
-  draftFiles = [];
-  if ($('urlBar')) $('urlBar').hidden = true;
-  try { save(); processRun(); } catch (e) { status(e.message); }
+
+  // 若有已啟用且尚未抓取／已過期的常駐網址，先自動同步最新內容再啟動討論；無需同步時維持零延遲同步啟動
+  const nowTs = Date.now();
+  const hasStalePinned = connection && (knowledge.pinnedUrls || []).some(u =>
+    u && u.enabled && (!u.text || !u.fetchedAt || (nowTs - u.fetchedAt) > PINNED_URL_TTL_MS)
+  );
+  if (hasStalePinned) {
+    refreshStalePinnedKnowledge(false).then(launchDiscussion);
+  } else {
+    launchDiscussion();
+  }
 };
 $('stop').onclick = () => {
   if (!data.run) return;
@@ -2631,6 +3141,10 @@ function buildAntigravityBrief(r) {
   if ((r.decision || '').trim()) {
     parts.push('\n## 已定案決策備註\n' + r.decision.trim());
   }
+  const kbBrief = buildPinnedKnowledgeText(5000);
+  if (kbBrief) {
+    parts.push('\n## 常駐知識庫與 MCP 參考\n' + kbBrief);
+  }
   const msgs = Array.isArray(r.messages) ? r.messages : [];
   if (msgs.length) {
     // 從最後一次使用者提問開始取（或最多取最後 8 則），確保包含最新一輪完整共識
@@ -2725,9 +3239,105 @@ if ($('resetChats')) {
   };
 }
 $('locked').onchange = () => { room().locked = $('locked').checked; save(); render(); };
+if ($('addPinnedUrl')) {
+  $('addPinnedUrl').onclick = async () => {
+    if (data.run) return;
+    const titleEl = $('pinnedUrlTitle');
+    const urlEl = $('pinnedUrlInput');
+    let rawUrl = (urlEl?.value || '').trim();
+    if (!rawUrl) return status('請先輸入常駐網址');
+    if (!/^https?:\/\//i.test(rawUrl)) rawUrl = 'https://' + rawUrl;
+    let parsed;
+    try { parsed = new URL(rawUrl); } catch { return status('網址格式不正確'); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return status('僅支援 http / https 網址');
+    if (knowledge.pinnedUrls.some(u => u.url === parsed.href)) return status('這個常駐網址已在清單中');
+    const customTitle = (titleEl?.value || '').trim().slice(0, 50);
+    const item = {
+      id: uuid(),
+      title: customTitle || parsed.hostname,
+      customTitle: Boolean(customTitle),
+      url: parsed.href,
+      enabled: true,
+      text: '',
+      fetchedAt: 0,
+      error: ''
+    };
+    knowledge.pinnedUrls.push(item);
+    if (titleEl) titleEl.value = '';
+    if (urlEl) urlEl.value = '';
+    saveKnowledge();
+    renderKnowledgePanel();
+    if (connection) {
+      await fetchPinnedUrlItem(item, false);
+    } else {
+      status('已儲存常駐網址（連線 Edge 連接器後可自動抓取最新內容）');
+    }
+  };
+}
+if ($('pinnedUrlInput')?.addEventListener) {
+  $('pinnedUrlInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); $('addPinnedUrl')?.click?.(); }
+  });
+}
+if ($('refreshAllPinnedUrls')) {
+  $('refreshAllPinnedUrls').onclick = async () => {
+    if (data.run) return;
+    if (!connection) return status('請先連線 Edge 連接器再更新常駐網址');
+    const enabled = (knowledge.pinnedUrls || []).filter(u => u?.enabled);
+    if (!enabled.length) return status('目前沒有已啟用的常駐網址');
+    await refreshStalePinnedKnowledge(true);
+    status('已完成更新 ' + enabled.length + ' 筆常駐網址');
+  };
+}
+if ($('addMcpServer')) {
+  $('addMcpServer').onclick = async () => {
+    if (data.run) return;
+    const nameEl = $('mcpName');
+    const urlEl = $('mcpUrl');
+    const tokenEl = $('mcpToken');
+    let rawUrl = (urlEl?.value || '').trim();
+    if (!rawUrl) return status('請先輸入 Remote MCP 伺服器網址');
+    if (!/^https?:\/\//i.test(rawUrl)) rawUrl = 'https://' + rawUrl;
+    let parsed;
+    try { parsed = new URL(rawUrl); } catch { return status('MCP 網址格式不正確'); }
+    const isLocal = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocal) {
+      return status('MCP 端點僅支援 https://，或本機 http://localhost / http://127.0.0.1');
+    }
+    const name = (nameEl?.value || '').trim().slice(0, 40) || parsed.hostname;
+    const token = (tokenEl?.value || '').trim();
+    const srv = {
+      id: uuid(),
+      name,
+      url: parsed.href,
+      enabled: true,
+      serverInfo: null,
+      lastSyncAt: 0,
+      lastError: '',
+      resources: [],
+      tools: []
+    };
+    knowledge.mcpServers.push(srv);
+    if (token) {
+      mcpTokens[srv.id] = token;
+      saveMcpTokens();
+    }
+    if (nameEl) nameEl.value = '';
+    if (urlEl) urlEl.value = '';
+    if (tokenEl) tokenEl.value = '';
+    saveKnowledge();
+    renderKnowledgePanel();
+    if (connection) {
+      await discoverMcpServer(srv, false);
+    } else {
+      status('已儲存 MCP 伺服器（請先連線 Edge 連接器 v0.9.0 後按「探索」）');
+    }
+  };
+}
+
 $('export').onclick = () => {
-  // 匯出備份絕不包含本機 API Key
-  const backup = {rooms: data.rooms, active: data.active, theme: data.theme, customAis};
+  // 匯出備份絕不包含本機 API Key 與 MCP Token
+  const backup = {rooms: data.rooms, active: data.active, theme: data.theme, customAis, knowledge};
   const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'}));
   const link = node('a'); link.href = url; link.download = 'resonance-backup.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);

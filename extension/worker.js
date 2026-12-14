@@ -129,15 +129,238 @@ async function fetchWebpage(rawUrl) {
       const {title, text} = htmlToReadableText(raw);
       return {url: res.url || parsed.href, title: title || parsed.hostname, text, fetched: true};
     }
+    const mdHeading = raw.match(/^\s*#\s+([^\r\n]{1,80})/m);
+    const derivedTitle = mdHeading ? mdHeading[1].trim() : (parsed.pathname && parsed.pathname !== '/' ? parsed.hostname + parsed.pathname : parsed.hostname);
     return {
       url: res.url || parsed.href,
-      title: parsed.hostname,
-      text: raw.trim().slice(0, 12000),
+      title: derivedTitle.slice(0, 100),
+      text: raw.trim().slice(0, 24000),
       fetched: true
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function normalizeMcpEndpoint(rawUrl) {
+  let text = (rawUrl || '').trim();
+  if (!text) throw Error('請填入 MCP 伺服器網址');
+  if (!/^https?:\/\//i.test(text)) text = 'https://' + text;
+  let parsed;
+  try { parsed = new URL(text); } catch { throw Error('MCP 網址格式不正確'); }
+  const host = (parsed.hostname || '').toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    throw Error('MCP 端點僅支援 https://，或本機 http://localhost / http://127.0.0.1');
+  }
+  if (!isLoopback && isPrivateHost(host)) {
+    throw Error('不允許連線至內網私有位址的 MCP 伺服器');
+  }
+  return parsed.href;
+}
+
+function parseMcpRpcResponse(rawText, contentType, expectedId) {
+  const ct = (contentType || '').toLowerCase();
+  if (ct.includes('text/event-stream') || /^event:|^data:/m.test(rawText.trimStart())) {
+    const messages = [];
+    const lines = rawText.replace(/\r\n?/g, '\n').split('\n');
+    let dataBuf = [];
+    const flush = () => {
+      if (!dataBuf.length) return;
+      const joined = dataBuf.join('\n').trim();
+      dataBuf = [];
+      if (!joined || joined === '[DONE]') return;
+      try { messages.push(JSON.parse(joined)); } catch {}
+    };
+    for (const line of lines) {
+      if (!line.trim()) { flush(); continue; }
+      if (line.startsWith('data:')) dataBuf.push(line.slice(5).trimStart());
+    }
+    flush();
+    const matched = messages.find(m => m && m.id === expectedId) || messages.find(m => m && (m.result !== undefined || m.error !== undefined));
+    if (matched) return matched;
+    throw Error('無法解析 MCP SSE 回應內容');
+  }
+  if (!rawText.trim()) return {};
+  let parsed;
+  try { parsed = JSON.parse(rawText); } catch {
+    throw Error('MCP 伺服器回傳非 JSON 格式：' + rawText.slice(0, 120));
+  }
+  if (Array.isArray(parsed)) {
+    return parsed.find(m => m && m.id === expectedId) || parsed[0] || {};
+  }
+  return parsed;
+}
+
+async function mcpRpcCall(endpoint, token, sessionId, method, params, reqId, isNotification = false) {
+  const headers = {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json, text/event-stream'
+  };
+  const cleanToken = (token || '').trim();
+  if (cleanToken) {
+    headers['Authorization'] = /^Bearer\s+/i.test(cleanToken) ? cleanToken : ('Bearer ' + cleanToken);
+  }
+  if (sessionId) headers['Mcp-Session-Id'] = sessionId;
+
+  const body = isNotification
+    ? {jsonrpc: '2.0', method, ...(params !== undefined ? {params} : {})}
+    : {jsonrpc: '2.0', id: reqId, method, ...(params !== undefined ? {params} : {})};
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      credentials: 'omit',
+      signal: controller.signal
+    });
+    const nextSessionId = res.headers.get('mcp-session-id') || res.headers.get('Mcp-Session-Id') || sessionId || '';
+    const raw = (await res.text()).slice(0, 800000);
+    if (!res.ok) {
+      let detail = raw.slice(0, 180).trim();
+      try {
+        const errJson = JSON.parse(raw);
+        if (errJson?.error?.message) detail = errJson.error.message;
+      } catch {}
+      throw Error('MCP 請求失敗（HTTP ' + res.status + '）' + (detail ? '：' + detail : ''));
+    }
+    if (isNotification || res.status === 202 || !raw.trim()) {
+      return {result: null, sessionId: nextSessionId};
+    }
+    const rpcMsg = parseMcpRpcResponse(raw, res.headers.get('content-type') || '', reqId);
+    if (rpcMsg?.error) {
+      const code = rpcMsg.error.code;
+      const err = Error('MCP 錯誤（' + (code ?? 'unknown') + '）：' + (rpcMsg.error.message || '呼叫失敗'));
+      err.mcpCode = code;
+      throw err;
+    }
+    return {result: rpcMsg?.result ?? null, sessionId: nextSessionId};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function mcpHandshake(endpoint, token) {
+  const init = await mcpRpcCall(endpoint, token, '', 'initialize', {
+    protocolVersion: '2025-03-26',
+    capabilities: {},
+    clientInfo: {name: 'resonance-studio', version: chrome.runtime.getManifest().version}
+  }, 1);
+  const sessionId = init.sessionId || '';
+  // 送出 notifications/initialized（部分無狀態伺服器不需回應，失敗則略過）
+  try {
+    await mcpRpcCall(endpoint, token, sessionId, 'notifications/initialized', {}, null, true);
+  } catch {}
+  return {
+    sessionId,
+    serverInfo: init.result?.serverInfo || null,
+    protocolVersion: init.result?.protocolVersion || '2025-03-26',
+    capabilities: init.result?.capabilities || {}
+  };
+}
+
+function formatMcpContentBlocks(blocks) {
+  if (!Array.isArray(blocks)) return '';
+  const parts = [];
+  for (const item of blocks) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.text === 'string' && item.text.trim()) {
+      parts.push(item.text.trim());
+    } else if (item.resource && typeof item.resource === 'object') {
+      const head = item.resource.uri ? '【資源：' + item.resource.uri + '】\n' : '';
+      if (typeof item.resource.text === 'string' && item.resource.text.trim()) {
+        parts.push(head + item.resource.text.trim());
+      }
+    } else if (item.type === 'image') {
+      parts.push('（回傳了一張圖片內容）');
+    } else {
+      try { parts.push(JSON.stringify(item, null, 2)); } catch {}
+    }
+  }
+  return parts.join('\n\n').trim().slice(0, 24000);
+}
+
+async function handleMcp(m) {
+  const endpoint = normalizeMcpEndpoint(m.url);
+  const token = typeof m.token === 'string' ? m.token : '';
+  const op = m.op || 'discover';
+  const session = await mcpHandshake(endpoint, token);
+
+  if (op === 'discover') {
+    let resources = [];
+    let tools = [];
+    try {
+      const resList = await mcpRpcCall(endpoint, token, session.sessionId, 'resources/list', {}, 2);
+      if (Array.isArray(resList.result?.resources)) {
+        resources = resList.result.resources.slice(0, 80).map(r => ({
+          uri: String(r.uri || ''),
+          name: String(r.name || r.uri || '').slice(0, 120),
+          description: String(r.description || '').slice(0, 240),
+          mimeType: String(r.mimeType || '')
+        })).filter(r => r.uri);
+      }
+    } catch (err) {
+      if (err?.mcpCode !== -32601 && !/method not found|not supported|not implemented/i.test(err?.message || '')) {
+        // 某些 MCP 僅提供 tools 不支援 resources，不阻斷探索
+      }
+    }
+    try {
+      const toolList = await mcpRpcCall(endpoint, token, session.sessionId, 'tools/list', {}, 3);
+      if (Array.isArray(toolList.result?.tools)) {
+        tools = toolList.result.tools.slice(0, 60).map(t => ({
+          name: String(t.name || '').slice(0, 100),
+          description: String(t.description || '').slice(0, 240),
+          inputSchema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : null
+        })).filter(t => t.name);
+      }
+    } catch (err) {
+      if (err?.mcpCode !== -32601 && !/method not found|not supported|not implemented/i.test(err?.message || '')) {
+        // 同上，若只提供 resources 不阻斷探索
+      }
+    }
+    return {
+      ok: true,
+      serverInfo: session.serverInfo,
+      protocolVersion: session.protocolVersion,
+      resources,
+      tools
+    };
+  }
+
+  if (op === 'readResource') {
+    const uri = typeof m.uri === 'string' ? m.uri.trim() : '';
+    if (!uri) throw Error('缺少資源 URI');
+    const res = await mcpRpcCall(endpoint, token, session.sessionId, 'resources/read', {uri}, 4);
+    const contents = Array.isArray(res.result?.contents) ? res.result.contents : [];
+    const text = contents
+      .map(c => {
+        if (typeof c?.text === 'string' && c.text.trim()) return c.text.trim();
+        if (typeof c?.blob === 'string') return '（二進位資源：' + (c.mimeType || 'binary') + '）';
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n\n')
+      .trim()
+      .slice(0, 24000);
+    if (!text) throw Error('此 MCP 資源沒有回傳可讀文字內容');
+    return {ok: true, uri, text};
+  }
+
+  if (op === 'callTool') {
+    const name = typeof m.name === 'string' ? m.name.trim() : '';
+    if (!name) throw Error('缺少工具名稱');
+    const args = m.arguments && typeof m.arguments === 'object' && !Array.isArray(m.arguments) ? m.arguments : {};
+    const res = await mcpRpcCall(endpoint, token, session.sessionId, 'tools/call', {name, arguments: args}, 5);
+    const text = formatMcpContentBlocks(res.result?.content) ||
+      (res.result && typeof res.result === 'object' ? JSON.stringify(res.result, null, 2).slice(0, 24000) : '');
+    if (!text) throw Error('MCP 工具回傳內容為空');
+    return {ok: true, name, isError: Boolean(res.result?.isError), text};
+  }
+
+  throw Error('未知的 MCP 操作');
 }
 function sanitizeImages(images) {
   if (!Array.isArray(images) || !images.length) return [];
@@ -665,6 +888,7 @@ async function handle(m, sender) {
   if (m.action === 'hello') return {version:chrome.runtime.getManifest().version,build:'single-execution-diagnostics'};
   if (m.action === 'diagnostics') return {entries:await get('diagnostics:'+sender.tab.id) || []};
   if (m.action === 'fetchUrl') return fetchWebpage(m.url);
+  if (m.action === 'mcp') return handleMcp(m);
   if (m.action === 'apiChat') return callOfficialApi(m);
   if (m.action === 'listTabs') return listAiTabs(sender.tab.windowId, m.customAis);
   if (m.action === 'focusSelf') {
