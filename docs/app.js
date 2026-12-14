@@ -157,7 +157,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.9.3', steps: localDiagnostics, connector: result.entries
+      website: '0.9.4', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -3045,6 +3045,16 @@ if ($('fileInput')) {
   };
 }
 if ($('question')?.addEventListener) {
+  let questionComposing = false;
+  $('question').addEventListener('compositionstart', () => { questionComposing = true; });
+  $('question').addEventListener('compositionend', () => { questionComposing = false; });
+  $('question').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    // Shift+Enter 保留換行；中文輸入法選字確認中（IME composing）不觸發送出
+    if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || questionComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    if (!data.run) $('start')?.onclick?.();
+  });
   $('question').addEventListener('paste', e => {
     const items = [...(e.clipboardData?.items || [])];
     const imageFiles = items.filter(it => it.type?.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
