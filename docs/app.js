@@ -57,6 +57,8 @@ const apiStorageKey = 'resonance-api-config-v1';
 const customAiStorageKey = 'resonance-custom-ais-v1';
 const knowledgeStorageKey = 'resonance-knowledge-v1';
 const mcpTokensStorageKey = 'resonance-mcp-tokens-v1';
+const scheduleStorageKey = 'resonance-schedules-v1';
+const scheduleQueueStorageKey = 'resonance-schedule-queue-v1';
 const pending = new Map();
 const MAX_CONTEXT_CHARS = 12000;
 const MAX_SINGLE_MSG_CHARS = 2400;
@@ -114,6 +116,110 @@ function saveMcpTokens() {
   try { localStorage.setItem(mcpTokensStorageKey, JSON.stringify(mcpTokens)); } catch {}
 }
 
+function computeNextRunAt(sched, fromMs = Date.now()) {
+  if (!sched || !sched.enabled) return 0;
+  if (sched.type === 'once') {
+    const ts = Number(sched.runAt) || 0;
+    return ts > fromMs ? ts : 0;
+  }
+  if (sched.type === 'daily') {
+    const parts = String(sched.dailyTime || '09:00').split(':');
+    const hh = Math.max(0, Math.min(23, parseInt(parts[0], 10) || 0));
+    const mm = Math.max(0, Math.min(59, parseInt(parts[1], 10) || 0));
+    const d = new Date(fromMs);
+    d.setHours(hh, mm, 0, 0);
+    if (d.getTime() <= fromMs + 3000) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  const mins = Math.max(5, Math.min(1440, parseInt(sched.intervalMinutes, 10) || 60));
+  return fromMs + mins * 60 * 1000;
+}
+function formatDateTimeLocal(ms) {
+  const d = new Date(ms);
+  const pad = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function formatScheduleTime(ms) {
+  if (!ms || !Number.isFinite(ms)) return '未排定';
+  const d = new Date(ms);
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const hhmm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  if (sameDay(d, now)) return '今天 ' + hhmm;
+  if (sameDay(d, tomorrow)) return '明天 ' + hhmm;
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hhmm;
+}
+function describeScheduleRule(sched) {
+  if (sched.type === 'daily') return '每天 ' + (sched.dailyTime || '09:00');
+  if (sched.type === 'interval') return '每 ' + (Math.max(5, Math.min(1440, parseInt(sched.intervalMinutes, 10) || 60))) + ' 分鐘';
+  return '單次 ' + formatScheduleTime(sched.runAt);
+}
+let schedules = [];
+try {
+  const savedSched = JSON.parse(localStorage.getItem(scheduleStorageKey));
+  if (Array.isArray(savedSched)) {
+    const nowInit = Date.now();
+    schedules = savedSched
+      .filter(s => s && typeof s.id === 'string' && typeof s.roomId === 'string' && typeof s.prompt === 'string')
+      .slice(0, 50)
+      .map(s => {
+        const type = ['once', 'daily', 'interval'].includes(s.type) ? s.type : 'once';
+        const enabled = s.enabled !== false;
+        const item = {
+          id: s.id,
+          roomId: s.roomId,
+          type,
+          runAt: Number(s.runAt) || 0,
+          dailyTime: typeof s.dailyTime === 'string' && /^\d{1,2}:\d{2}$/.test(s.dailyTime) ? s.dailyTime : '09:00',
+          intervalMinutes: Math.max(5, Math.min(1440, parseInt(s.intervalMinutes, 10) || 60)),
+          prompt: s.prompt.slice(0, 6000),
+          enabled,
+          nextRunAt: Number(s.nextRunAt) || 0,
+          lastRunAt: Number(s.lastRunAt) || 0,
+          lastStatus: typeof s.lastStatus === 'string' ? s.lastStatus.slice(0, 120) : '',
+          createdAt: Number(s.createdAt) || nowInit
+        };
+        if (item.enabled && !item.nextRunAt) {
+          item.nextRunAt = computeNextRunAt(item, nowInit);
+          if (item.type === 'once' && !item.nextRunAt) item.enabled = false;
+        }
+        return item;
+      });
+  }
+} catch {}
+let scheduleQueue = [];
+try {
+  const savedQueue = JSON.parse(localStorage.getItem(scheduleQueueStorageKey));
+  if (Array.isArray(savedQueue)) {
+    scheduleQueue = savedQueue
+      .filter(q => q && typeof q.roomId === 'string' && typeof q.prompt === 'string')
+      .slice(0, 30);
+  }
+} catch {}
+function syncSchedulesToConnector() {
+  if (!connection || compareVersion(connectorVersion, '0.10.0') < 0) return;
+  let earliest = 0;
+  if (scheduleQueue.length > 0) {
+    earliest = Date.now() + 2000;
+  } else {
+    for (const s of schedules) {
+      if (s.enabled && s.nextRunAt > 0 && (!earliest || s.nextRunAt < earliest)) {
+        earliest = s.nextRunAt;
+      }
+    }
+  }
+  rpc('syncSchedules', {nextAt: earliest}, 3000).catch(() => {});
+}
+function saveSchedules() {
+  try {
+    localStorage.setItem(scheduleStorageKey, JSON.stringify(schedules.slice(0, 50)));
+    localStorage.setItem(scheduleQueueStorageKey, JSON.stringify(scheduleQueue.slice(0, 30)));
+  } catch {}
+  syncSchedulesToConnector();
+}
+
 let customAis = [];
 try {
   const savedCustom = JSON.parse(localStorage.getItem(customAiStorageKey));
@@ -157,7 +263,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.9.9', steps: localDiagnostics, connector: result.entries
+      website: '0.10.0', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -389,6 +495,36 @@ function validate(input) {
     }
     if (changed) saveKnowledge();
   }
+  if (Array.isArray(input.schedules)) {
+    const seenSched = new Set(schedules.map(x => x.id));
+    let schedChanged = false;
+    for (const s of input.schedules) {
+      if (!s || typeof s.roomId !== 'string' || typeof s.prompt !== 'string') continue;
+      const id = typeof s.id === 'string' && s.id ? s.id : uuid();
+      if (seenSched.has(id)) continue;
+      const type = ['once', 'daily', 'interval'].includes(s.type) ? s.type : 'once';
+      const item = {
+        id, roomId: s.roomId, type,
+        runAt: Number(s.runAt) || 0,
+        dailyTime: typeof s.dailyTime === 'string' && /^\d{1,2}:\d{2}$/.test(s.dailyTime) ? s.dailyTime : '09:00',
+        intervalMinutes: Math.max(5, Math.min(1440, parseInt(s.intervalMinutes, 10) || 60)),
+        prompt: s.prompt.slice(0, 6000),
+        enabled: s.enabled !== false,
+        nextRunAt: Number(s.nextRunAt) || 0,
+        lastRunAt: Number(s.lastRunAt) || 0,
+        lastStatus: typeof s.lastStatus === 'string' ? s.lastStatus.slice(0, 120) : '',
+        createdAt: Number(s.createdAt) || Date.now()
+      };
+      if (item.enabled && (!item.nextRunAt || item.nextRunAt < Date.now())) {
+        item.nextRunAt = computeNextRunAt(item, Date.now());
+        if (item.type === 'once' && !item.nextRunAt) item.enabled = false;
+      }
+      schedules.push(item);
+      seenSched.add(id);
+      schedChanged = true;
+    }
+    if (schedChanged) saveSchedules();
+  }
   const validAis = allProviders();
   const rooms = input.rooms.map((r, idx) => {
     if (typeof r.id !== 'string' || typeof r.name !== 'string' ||
@@ -504,6 +640,10 @@ async function copyText(text, successMsg = '已複製到剪貼簿') {
 window.addEventListener('message', event => {
   if (event.source !== window || event.origin !== location.origin) return;
   const message = event.data;
+  if (message?.channel === 'resonance:event' && message.event === 'scheduleTick') {
+    checkSchedules();
+    return;
+  }
   if (message?.channel !== 'resonance:response' || !pending.has(message.id)) return;
   const {resolve, reject, timeout, action, ai, started} = pending.get(message.id);
   clearTimeout(timeout);
@@ -571,12 +711,15 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.9.9') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.9.9 修復 GPT 首則與完整抓回）';
+    if (connection && compareVersion(connectorVersion, '0.10.0') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.10.0 支援背景排程喚醒）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.9.9';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.10.0';
     }
-    if (connection) refreshTabs(true);
+    if (connection) {
+      refreshTabs(true);
+      syncSchedulesToConnector();
+    }
   } catch {
     connection = false;
     connectorVersion = '';
@@ -1002,6 +1145,11 @@ function render() {
       openRoomMenu(item, e?.clientX || 120, e?.clientY || 120);
     };
     row.append(button);
+    if (schedules.some(s => s.enabled && s.roomId === item.id)) {
+      const sm = node('span', 'room-sched-mark', '⏰');
+      sm.title = '此討論室有啟用中的定時排程';
+      row.append(sm);
+    }
     if (item.pinned) row.append(node('span', 'room-pin-mark', '📌'));
     $('rooms').append(row);
   }
@@ -1538,6 +1686,7 @@ function render() {
   renderApiInputs();
   renderAttachments();
   renderKnowledgePanel();
+  renderSchedulePanel();
 }
 
 function buildPinnedKnowledgeText(budget = MAX_KNOWLEDGE_CHARS) {
@@ -1944,6 +2093,237 @@ function renderKnowledgePanel() {
       snList.append(card);
     }
   }
+}
+
+let lastSchedRoomSig = '';
+let schedDateInited = false;
+function renderSchedulePanel() {
+  const badge = $('scheduleBadge');
+  const activeCount = schedules.filter(s => s.enabled).length;
+  if (badge) {
+    if (scheduleQueue.length > 0) {
+      badge.hidden = false;
+      badge.textContent = '排隊 ' + scheduleQueue.length;
+    } else if (activeCount > 0) {
+      badge.hidden = false;
+      badge.textContent = activeCount + ' 個啟用';
+    } else {
+      badge.hidden = true;
+    }
+  }
+
+  // 更新目標討論室下拉選單（僅在討論室清單變動時重建，避免打字或切換期間重置選擇）
+  const roomSelect = $('schedRoom');
+  if (roomSelect) {
+    const roomsOrdered = sortedRooms();
+    const sig = roomsOrdered.map(x => x.id + ':' + x.name).join('|');
+    if (sig !== lastSchedRoomSig) {
+      const prevVal = roomSelect.value;
+      roomSelect.replaceChildren();
+      for (const rm of roomsOrdered) {
+        const opt = node('option', '', (rm.pinned ? '📌 ' : '') + rm.name);
+        opt.value = rm.id;
+        roomSelect.append(opt);
+      }
+      if (prevVal && roomsOrdered.some(x => x.id === prevVal)) roomSelect.value = prevVal;
+      else roomSelect.value = data.active;
+      lastSchedRoomSig = sig;
+    } else if (!roomSelect.value && data.active) {
+      roomSelect.value = data.active;
+    }
+  }
+
+  // 預設單次執行時間為「現在 + 10 分鐘」
+  const dtInput = $('schedDateTime');
+  if (dtInput && !schedDateInited && !dtInput.value) {
+    dtInput.value = formatDateTimeLocal(Date.now() + 10 * 60 * 1000);
+    schedDateInited = true;
+  }
+
+  // 排隊中提示列
+  const qBar = $('scheduleQueueBar');
+  if (qBar) {
+    if (scheduleQueue.length > 0) {
+      qBar.hidden = false;
+      qBar.replaceChildren();
+      const firstRoom = data.rooms.find(x => x.id === scheduleQueue[0].roomId);
+      const qText = node('span', '', '⏳ 排隊等待執行：' + scheduleQueue.length + ' 筆（下一筆：' + (firstRoom ? firstRoom.name : '未知討論室') + '）');
+      const clearBtn = node('button', 'mini-btn', '清空排隊');
+      clearBtn.type = 'button';
+      clearBtn.onclick = () => {
+        scheduleQueue = [];
+        saveSchedules();
+        renderSchedulePanel();
+        status('已清空等待中的排程佇列');
+      };
+      qBar.append(qText, clearBtn);
+    } else {
+      qBar.hidden = true;
+    }
+  }
+
+  const listEl = $('scheduleList');
+  if (!listEl) return;
+  listEl.replaceChildren();
+  if (!schedules.length) {
+    listEl.append(node('div', 'muted kb-mini', '尚無排程。新增後可跨討論室定時自動啟動討論。'));
+    return;
+  }
+  const ordered = [...schedules].sort((a, b) => {
+    if (Boolean(a.enabled) !== Boolean(b.enabled)) return a.enabled ? -1 : 1;
+    const na = a.nextRunAt || Number.MAX_SAFE_INTEGER;
+    const nb = b.nextRunAt || Number.MAX_SAFE_INTEGER;
+    return na - nb;
+  });
+  for (const item of ordered) {
+    const targetRoom = data.rooms.find(x => x.id === item.roomId);
+    const roomLabel = targetRoom ? targetRoom.name : '（已刪除討論室）';
+    const card = node('div', 'kb-card');
+    const top = node('div', 'kb-card-top');
+    const checkLabel = node('label', 'kb-card-check');
+    const cb = node('input');
+    cb.type = 'checkbox';
+    cb.checked = Boolean(item.enabled);
+    cb.disabled = !targetRoom;
+    cb.onchange = () => {
+      item.enabled = cb.checked;
+      if (item.enabled) {
+        if (item.type === 'once' && (!item.runAt || item.runAt <= Date.now())) {
+          item.runAt = Date.now() + 10 * 60 * 1000;
+          status('單次排程原時間已過，已自動重設為 10 分鐘後（' + formatScheduleTime(item.runAt) + '）');
+        }
+        item.nextRunAt = computeNextRunAt(item, Date.now());
+      } else {
+        item.nextRunAt = 0;
+      }
+      saveSchedules();
+      render();
+    };
+    const titleSpan = node('span', '', roomLabel);
+    titleSpan.title = roomLabel;
+    checkLabel.append(cb, titleSpan);
+
+    const acts = node('div', 'kb-card-actions');
+    const runNowBtn = node('button', 'mini-btn', '▶');
+    runNowBtn.type = 'button';
+    runNowBtn.title = '立刻執行此排程（若目前忙碌則加入排隊）';
+    runNowBtn.disabled = !targetRoom;
+    runNowBtn.onclick = () => {
+      enqueueScheduleJob(item, true);
+      drainScheduleQueue();
+    };
+    const delBtn = node('button', 'mini-btn', '×');
+    delBtn.type = 'button';
+    delBtn.title = '刪除此排程';
+    delBtn.onclick = () => {
+      schedules = schedules.filter(x => x.id !== item.id);
+      scheduleQueue = scheduleQueue.filter(q => q.scheduleId !== item.id);
+      saveSchedules();
+      render();
+      status('已刪除排程');
+    };
+    acts.append(runNowBtn, delBtn);
+    top.append(checkLabel, acts);
+
+    const tags = node('div', 'sched-tags');
+    tags.append(node('span', 'sched-pill', describeScheduleRule(item)));
+    const nextLabel = item.enabled && item.nextRunAt
+      ? ('下次：' + formatScheduleTime(item.nextRunAt))
+      : (item.enabled ? '待排定' : '已停用');
+    tags.append(node('span', 'kb-card-meta', nextLabel));
+
+    const promptPreview = node('div', 'sched-card-prompt', item.prompt);
+    promptPreview.title = item.prompt;
+    card.append(top, tags, promptPreview);
+    if (item.lastStatus || item.lastRunAt) {
+      const footParts = [];
+      if (item.lastRunAt) footParts.push('上次：' + formatScheduleTime(item.lastRunAt));
+      if (item.lastStatus) footParts.push(item.lastStatus);
+      card.append(node('div', 'kb-card-meta', footParts.join(' · ')));
+    }
+    listEl.append(card);
+  }
+}
+
+function enqueueScheduleJob(item, manualTrigger = false) {
+  if (!item) return;
+  if (!scheduleQueue.some(q => q.scheduleId === item.id)) {
+    scheduleQueue.push({
+      id: uuid(),
+      scheduleId: item.id,
+      roomId: item.roomId,
+      prompt: item.prompt,
+      triggeredAt: Date.now(),
+      manualTrigger
+    });
+  }
+  item.lastStatus = data.run ? '已排隊，等待目前討論結束' : '準備啟動';
+  saveSchedules();
+  renderSchedulePanel();
+}
+
+function checkSchedules() {
+  if (!schedules.length && !scheduleQueue.length) return;
+  const now = Date.now();
+  let changed = false;
+  for (const item of schedules) {
+    if (!item.enabled || !item.nextRunAt) continue;
+    if (now >= item.nextRunAt) {
+      if (item.type === 'once') {
+        item.enabled = false;
+        item.nextRunAt = 0;
+      } else {
+        item.nextRunAt = computeNextRunAt(item, now);
+      }
+      if (!scheduleQueue.some(q => q.scheduleId === item.id)) {
+        scheduleQueue.push({
+          id: uuid(),
+          scheduleId: item.id,
+          roomId: item.roomId,
+          prompt: item.prompt,
+          triggeredAt: now
+        });
+      }
+      item.lastStatus = data.run ? '已到點，排隊等待中' : '已到點，準備啟動';
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveSchedules();
+    render();
+  }
+  drainScheduleQueue();
+}
+
+function drainScheduleQueue() {
+  if (working || data.run || !scheduleQueue.length) {
+    if (scheduleQueue.length) renderSchedulePanel();
+    return;
+  }
+  while (scheduleQueue.length > 0 && !working && !data.run) {
+    const job = scheduleQueue.shift();
+    const sched = schedules.find(x => x.id === job.scheduleId);
+    const targetRoom = data.rooms.find(x => x.id === job.roomId);
+    if (!targetRoom) {
+      if (sched) sched.lastStatus = '略過：目標討論室已刪除';
+      saveSchedules();
+      continue;
+    }
+    const res = startRoomDiscussion(targetRoom, job.prompt, {fromSchedule: true});
+    if (res.ok) {
+      if (sched) {
+        sched.lastRunAt = Date.now();
+        sched.lastStatus = '已自動啟動';
+      }
+      saveSchedules();
+      renderSchedulePanel();
+      return;
+    }
+    if (sched) sched.lastStatus = '略過：' + (res.reason || '無法啟動');
+    status('排程「' + targetRoom.name + '」已略過 · ' + (res.reason || '無法啟動'));
+    saveSchedules();
+  }
+  renderSchedulePanel();
 }
 
 function backgroundText(r) {
@@ -2731,6 +3111,7 @@ async function processRun() {
         rpc('focusSelf', {}, 2500).catch(() => {});
         refreshTabs(true);
       }
+      if (scheduleQueue.length > 0) setTimeout(drainScheduleQueue, 1200);
     }
   } catch (error) {
     if (active()) {
@@ -2892,39 +3273,59 @@ async function addAttachmentFiles(fileList) {
   renderAttachments();
 }
 
-$('start').onclick = () => {
-  const r = room();
-  let question = $('question').value.trim();
-  if (data.run) return;
-  if (!question && (draftUrls.length || draftImages.length || draftFiles.length)) {
+function startRoomDiscussion(targetRoom, rawQuestion, options = {}) {
+  const fromSchedule = Boolean(options.fromSchedule);
+  const r = targetRoom || room();
+  if (!r || data.run) return {ok: false, reason: '目前已有討論進行中'};
+  let question = String(rawQuestion || '').trim();
+  if (!fromSchedule && !question && (draftUrls.length || draftImages.length || draftFiles.length)) {
     question = '請檢視附上的網站、檔案或圖片內容，提出你的分析與觀點。';
   }
-  if (!question) return status('請先輸入問題，或附上網站／檔案／圖片');
-  if (!r.participants.length) return status('請至少選一位 AI');
-
+  if (!question) {
+    if (!fromSchedule) status('請先輸入問題，或附上網站／檔案／圖片');
+    return {ok: false, reason: '缺少問題內容'};
+  }
+  if (!r.participants.length) {
+    if (!fromSchedule) status('請至少選一位 AI');
+    return {ok: false, reason: '尚未選擇參與 AI'};
+  }
   const needsExtension = r.participants.some(ai => getAiMode(r, ai) === 'auto');
   if (needsExtension && !connection) {
-    check();
-    return status('有 AI 設為「自動網頁」，請先安裝並連接 Edge 連接器（或改為安全手動／官方 API）');
+    if (!fromSchedule) {
+      check();
+      status('有 AI 設為「自動網頁」，請先安裝並連接 Edge 連接器（或改為安全手動／官方 API）');
+    }
+    return {ok: false, reason: 'Edge 連接器未連線'};
   }
   const missingKeyAi = r.participants.find(ai => getAiMode(r, ai) === 'api' && !(apiConfig[ai]?.apiKey || '').trim());
   if (missingKeyAi) {
-    if ($('apiSettings')) $('apiSettings').open = true;
-    return status('請先於右側「官方 API 設定」填入 ' + missingKeyAi + ' 的 API Key');
+    if (!fromSchedule) {
+      if ($('apiSettings')) $('apiSettings').open = true;
+      status('請先於右側「官方 API 設定」填入 ' + missingKeyAi + ' 的 API Key');
+    }
+    return {ok: false, reason: '缺少 ' + missingKeyAi + ' API Key'};
   }
-  if (draftUrls.some(u => u.fetching)) return status('正在擷取網站內容，請稍候 1–2 秒再開始');
+  if (!fromSchedule && draftUrls.some(u => u.fetching)) {
+    status('正在擷取網站內容，請稍候 1–2 秒再開始');
+    return {ok: false, reason: '正在擷取網站內容'};
+  }
+
+  // 跨討論室排程自動切換至目標討論室
+  if (fromSchedule && data.active !== r.id) {
+    data.active = r.id;
+  }
 
   const launchDiscussion = () => {
-    const rounds = r.flow === 'independent' ? 1 : clampRounds($('rounds')?.value || r.rounds);
+    const rounds = r.flow === 'independent' ? 1 : clampRounds(fromSchedule ? r.rounds : ($('rounds')?.value || r.rounds));
     if (r.flow !== 'independent') r.rounds = rounds;
     const queue = [];
     for (let round = 1; round <= rounds; round++) {
       for (const ai of r.participants) queue.push({ai, round});
     }
     if (r.flow === 'return' && r.participants.length > 1) queue.push({ai: r.participants[0], round: rounds + 1});
-    const urlsSnapshot = draftUrls.map(({url, title, text, fetched}) => ({url, title, text, fetched}));
-    const imagesSnapshot = draftImages.map(({name, type, dataUrl, thumbUrl}) => ({id: uuid(), name, type, dataUrl, thumbUrl, fromAi: '你'}));
-    const filesSnapshot = draftFiles.map(({name, type, size, lastModified, attachedAt, dataUrl, textContent}) => ({name, type, size, lastModified, attachedAt, dataUrl, textContent}));
+    const urlsSnapshot = fromSchedule ? [] : draftUrls.map(({url, title, text, fetched}) => ({url, title, text, fetched}));
+    const imagesSnapshot = fromSchedule ? [] : draftImages.map(({name, type, dataUrl, thumbUrl}) => ({id: uuid(), name, type, dataUrl, thumbUrl, fromAi: '你'}));
+    const filesSnapshot = fromSchedule ? [] : draftFiles.map(({name, type, size, lastModified, attachedAt, dataUrl, textContent}) => ({name, type, size, lastModified, attachedAt, dataUrl, textContent}));
     if (!r.sessionId) r.sessionId = uuid();
     const workspace = r.reuseChats ? r.sessionId : uuid();
     const userMsgIndex = r.messages.length;
@@ -2932,21 +3333,26 @@ $('start').onclick = () => {
       roomId: r.id, workspace, question, flow: r.flow, mode: computeAggregateMode(r), queue, index: 0,
       initialCount: r.messages.length, userMsgIndex, history: r.messages.slice(-8), tabs: {}, current: null, paused: false,
       urls: urlsSnapshot, images: imagesSnapshot, sharedImages: imagesSnapshot.map(i => ({...i})), files: filesSnapshot,
-      imagesSent: {}, sentImageIds: {}, filesSent: {}
+      imagesSent: {}, sentImageIds: {}, filesSent: {}, fromSchedule
     };
     r.messages.push({
       ai: '你', text: question,
+      source: fromSchedule ? '⏰ 排程自動啟動' : undefined,
       urls: urlsSnapshot.map(({url, title, fetched}) => ({url, title, fetched})),
       files: filesSnapshot.map(({name, size, type}) => ({name, size, type})),
       images: imagesSnapshot.map(({name, thumbUrl}) => ({name, thumbUrl}))
     });
     if (r.name === '新討論室') r.name = question.slice(0, 28);
     touchRoom(r);
-    $('question').value = '';
-    draftUrls = [];
-    draftImages = [];
-    draftFiles = [];
-    if ($('urlBar')) $('urlBar').hidden = true;
+    if (!fromSchedule) {
+      $('question').value = '';
+      draftUrls = [];
+      draftImages = [];
+      draftFiles = [];
+      if ($('urlBar')) $('urlBar').hidden = true;
+    } else {
+      status('⏰ 已自動切換至「' + r.name + '」啟動排程討論…');
+    }
     try { save(); processRun(); } catch (e) { status(e.message); }
   };
 
@@ -2960,6 +3366,11 @@ $('start').onclick = () => {
   } else {
     launchDiscussion();
   }
+  return {ok: true};
+}
+
+$('start').onclick = () => {
+  startRoomDiscussion(room(), $('question').value.trim(), {fromSchedule: false});
 };
 $('stop').onclick = () => {
   if (!data.run) return;
@@ -2978,6 +3389,7 @@ $('finish').onclick = () => {
   working = false;
   $('manual').hidden = true;
   save(); render(); status('本次討論已結束');
+  if (scheduleQueue.length > 0) setTimeout(drainScheduleQueue, 500);
 };
 $('accept').onclick = () => {
   const text = $('reply').value.trim();
@@ -3371,9 +3783,78 @@ if ($('addMcpServer')) {
   };
 }
 
+if ($('schedType')) {
+  const syncSchedTypeFields = () => {
+    const t = $('schedType').value;
+    if ($('schedOnceWrap')) $('schedOnceWrap').hidden = t !== 'once';
+    if ($('schedDailyWrap')) $('schedDailyWrap').hidden = t !== 'daily';
+    if ($('schedIntervalWrap')) $('schedIntervalWrap').hidden = t !== 'interval';
+  };
+  $('schedType').onchange = syncSchedTypeFields;
+  syncSchedTypeFields();
+}
+if ($('schedUseDraft')) {
+  $('schedUseDraft').onclick = () => {
+    const q = ($('question')?.value || '').trim();
+    if (!q) return status('目前輸入框為空，請先輸入內容');
+    if ($('schedPrompt')) $('schedPrompt').value = q;
+    status('已將目前輸入框文字帶入排程問題');
+  };
+}
+if ($('addSchedule')) {
+  $('addSchedule').onclick = () => {
+    const targetRoomId = $('schedRoom')?.value || data.active;
+    const targetRoom = data.rooms.find(x => x.id === targetRoomId);
+    if (!targetRoom) return status('請選擇有效的目標討論室');
+    const type = $('schedType')?.value || 'once';
+    const prompt = ($('schedPrompt')?.value || '').trim();
+    if (!prompt) return status('請先輸入時間到時要送出的問題');
+    const now = Date.now();
+    let runAt = 0;
+    let dailyTime = '09:00';
+    let intervalMinutes = 60;
+    if (type === 'once') {
+      const rawDt = $('schedDateTime')?.value || '';
+      const parsed = rawDt ? new Date(rawDt).getTime() : NaN;
+      if (!Number.isFinite(parsed)) return status('請選擇有效的執行日期與時間');
+      if (parsed <= now + 5000) return status('單次排程時間必須晚於現在');
+      runAt = parsed;
+    } else if (type === 'daily') {
+      const rawT = ($('schedTime')?.value || '09:00').trim();
+      if (!/^\d{1,2}:\d{2}$/.test(rawT)) return status('請輸入正確的時間格式（HH:MM）');
+      dailyTime = rawT;
+    } else {
+      intervalMinutes = Math.max(5, Math.min(1440, parseInt($('schedInterval')?.value, 10) || 60));
+    }
+    const item = {
+      id: uuid(),
+      roomId: targetRoom.id,
+      type,
+      runAt,
+      dailyTime,
+      intervalMinutes,
+      prompt: prompt.slice(0, 6000),
+      enabled: true,
+      nextRunAt: 0,
+      lastRunAt: 0,
+      lastStatus: '',
+      createdAt: now
+    };
+    item.nextRunAt = computeNextRunAt(item, now);
+    schedules.push(item);
+    if ($('schedPrompt')) $('schedPrompt').value = '';
+    if (type === 'once' && $('schedDateTime')) {
+      $('schedDateTime').value = formatDateTimeLocal(Date.now() + 10 * 60 * 1000);
+    }
+    saveSchedules();
+    render();
+    status('已新增排程：「' + targetRoom.name + '」將於 ' + formatScheduleTime(item.nextRunAt) + ' 自動啟動');
+  };
+}
+
 $('export').onclick = () => {
   // 匯出備份絕不包含本機 API Key 與 MCP Token
-  const backup = {rooms: data.rooms, active: data.active, theme: data.theme, customAis, knowledge};
+  const backup = {rooms: data.rooms, active: data.active, theme: data.theme, customAis, knowledge, schedules};
   const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'}));
   const link = node('a'); link.href = url; link.download = 'resonance-backup.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -3422,6 +3903,10 @@ if ($('roomMenuDelete')) {
     if (!confirm('確定要刪除討論室「' + target.name + '」嗎？')) return;
     data.rooms = data.rooms.filter(x => x.id !== id);
     if (data.active === id) data.active = sortedRooms()[0].id;
+    const beforeSched = schedules.length;
+    schedules = schedules.filter(s => s.roomId !== id);
+    scheduleQueue = scheduleQueue.filter(q => q.roomId !== id);
+    if (schedules.length !== beforeSched) saveSchedules();
     save();
     render();
     status('已刪除討論室「' + target.name + '」');
@@ -3557,3 +4042,14 @@ if (data.run) {
   if (data.run.current) showManual('重新整理後已暫停。繼續讀回會查詢原回合。');
 }
 check();
+if (typeof setInterval === 'function') {
+  setInterval(checkSchedules, 10000);
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkSchedules();
+  });
+}
+if (schedules.length || scheduleQueue.length) {
+  setTimeout(checkSchedules, 1500);
+}

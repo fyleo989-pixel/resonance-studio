@@ -1,6 +1,13 @@
 (() => {
   if (window.top !== window) return;
-  const actions = new Set(['hello','diagnostics','listTabs','open','focus','focusSelf','probe','send','poll','fetchUrl','apiChat','mcp']);
+  const actions = new Set(['hello','diagnostics','listTabs','open','focus','focusSelf','probe','send','poll','fetchUrl','apiChat','mcp','syncSchedules']);
+  if (chrome?.runtime?.onMessage?.addListener) {
+    chrome.runtime.onMessage.addListener(msg => {
+      if (msg?.type === 'resonance:scheduleTick') {
+        window.postMessage({channel: 'resonance:event', event: 'scheduleTick'}, location.origin);
+      }
+    });
+  }
   window.addEventListener('message', async event => {
     const m = event.data;
     if (event.source !== window || event.origin !== location.origin ||
@@ -31,7 +38,8 @@
       token: typeof m.token === 'string' ? m.token : undefined,
       uri: typeof m.uri === 'string' ? m.uri : undefined,
       name: typeof m.name === 'string' ? m.name : undefined,
-      arguments: m.arguments && typeof m.arguments === 'object' ? m.arguments : undefined
+      arguments: m.arguments && typeof m.arguments === 'object' ? m.arguments : undefined,
+      nextAt: Number.isFinite(Number(m.nextAt)) ? Number(m.nextAt) : undefined
     };
     try {
       const result = await chrome.runtime.sendMessage(request);

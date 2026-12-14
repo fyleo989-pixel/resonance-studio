@@ -883,12 +883,83 @@ async function resolveCapturedImages(tabId, jobId, bound, expectedOrigin, allowG
   return out;
 }
 
+const SCHEDULE_ALARM_NAME = 'resonance-schedule-wake';
+const SCHEDULE_META_KEY = 'resonance-schedule-meta';
+async function saveScheduleMeta(meta) {
+  try {
+    if (chrome.storage?.local?.set) await chrome.storage.local.set({[SCHEDULE_META_KEY]: meta});
+    else await put(SCHEDULE_META_KEY, meta);
+  } catch {}
+}
+async function loadScheduleMeta() {
+  try {
+    if (chrome.storage?.local?.get) {
+      const obj = await chrome.storage.local.get(SCHEDULE_META_KEY);
+      return obj?.[SCHEDULE_META_KEY] || null;
+    }
+    return await get(SCHEDULE_META_KEY);
+  } catch { return null; }
+}
+async function syncScheduleAlarm(nextAt, sender) {
+  const ts = Number(nextAt);
+  const valid = Number.isFinite(ts) && ts > 0;
+  await saveScheduleMeta({
+    tabId: sender?.tab?.id || null,
+    windowId: sender?.tab?.windowId || null,
+    nextAt: valid ? ts : 0
+  });
+  try {
+    if (chrome.alarms?.clear) await chrome.alarms.clear(SCHEDULE_ALARM_NAME);
+    if (valid && chrome.alarms?.create) {
+      await chrome.alarms.create(SCHEDULE_ALARM_NAME, {when: Math.max(Date.now() + 2000, ts)});
+    }
+  } catch {}
+  return {ok: true, armed: valid, nextAt: valid ? ts : 0};
+}
+if (chrome.alarms?.onAlarm?.addListener) {
+  chrome.alarms.onAlarm.addListener(async alarm => {
+    if (alarm?.name !== SCHEDULE_ALARM_NAME) return;
+    try {
+      const meta = await loadScheduleMeta();
+      let targetTab = null;
+      if (Number.isInteger(meta?.tabId)) {
+        try {
+          const t = await chrome.tabs.get(meta.tabId);
+          if (t && (!t.url || t.url.startsWith(SITE) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\//i.test(t.url))) {
+            targetTab = t;
+          }
+        } catch {}
+      }
+      if (!targetTab && chrome.tabs?.query) {
+        try {
+          const all = await chrome.tabs.query({});
+          targetTab = all.find(t => {
+            const u = t.url || t.pendingUrl || '';
+            return u.startsWith(SITE) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\//i.test(u);
+          }) || null;
+        } catch {}
+      }
+      if (!targetTab) return;
+      try {
+        await chrome.tabs.update(targetTab.id, {active: true});
+        if (targetTab.windowId) await chrome.windows.update(targetTab.windowId, {focused: true});
+      } catch {}
+      const ping = async () => {
+        try { await chrome.tabs.sendMessage(targetTab.id, {type: 'resonance:scheduleTick'}); } catch {}
+      };
+      await ping();
+      setTimeout(ping, 700);
+    } catch {}
+  });
+}
+
 async function handle(m, sender) {
   dashboard(sender);
   if (m.action === 'hello') return {version:chrome.runtime.getManifest().version,build:'single-execution-diagnostics'};
   if (m.action === 'diagnostics') return {entries:await get('diagnostics:'+sender.tab.id) || []};
   if (m.action === 'fetchUrl') return fetchWebpage(m.url);
   if (m.action === 'mcp') return handleMcp(m);
+  if (m.action === 'syncSchedules') return syncScheduleAlarm(m.nextAt, sender);
   if (m.action === 'apiChat') return callOfficialApi(m);
   if (m.action === 'listTabs') return listAiTabs(sender.tab.windowId, m.customAis);
   if (m.action === 'focusSelf') {

@@ -246,4 +246,13 @@ footer{contain:layout style}
 .scroll-fab-btn.at-edge{opacity:.45}
 @media(max-width:580px){.scroll-fab{right:10px;bottom:10px}.scroll-fab-btn{padding:5px 9px;font-size:11.5px}}
 
+/* v0.10.0：跨討論室定時／週期排程面板與側邊欄標記 */
+.sched-label{display:grid;gap:4px;font-size:11.5px;color:var(--muted)}
+.sched-label select,.sched-label input{padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--input);color:inherit;font-size:12px;width:100%}
+.sched-queue-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 8px;border-radius:8px;border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));background:color-mix(in srgb,var(--accent) 12%,var(--input));font-size:11.5px}
+.sched-card-prompt{font-size:11.5px;line-height:1.45;color:inherit;opacity:.9;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.sched-pill{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;background:color-mix(in srgb,var(--accent) 16%,var(--panel));color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);white-space:nowrap}
+.sched-tags{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.room-sched-mark{font-size:11px;opacity:.85;flex:none;margin-right:2px}
+
 

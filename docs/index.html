@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.9.9">
+<link rel="stylesheet" href="style.css?v=0.10.0">
 </head>
 <body>
 <div class="layout">
@@ -18,9 +18,9 @@
 <button id="export" class="secondary">匯出備份</button>
 <label class="import">匯入備份<input id="import" type="file" accept="application/json"></label>
 <button id="theme" class="secondary">切換明暗</button>
-<a href="connector.zip?v=0.9.9" download>下載 Edge 連接器 v0.9.9</a>
+<a href="connector.zip?v=0.10.0" download>下載 Edge 連接器 v0.10.0</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.9.9</small>
+<small>共鳴 Web · v0.10.0</small>
 </div>
 </aside>
 <main>
@@ -162,6 +162,25 @@
 <div id="mcpToolResults" class="kb-list"></div>
 </div>
 </details>
+<details id="scheduleSettings" class="panel-group">
+<summary>⏰ 定時／週期排程 <span id="scheduleBadge" class="kb-badge" hidden></span></summary>
+<div class="panel-group-body">
+<p class="muted">設定單次指定時間、每天固定時間或固定間隔重複，時間到時自動切到該討論室開跑。</p>
+<div class="kb-form">
+<label class="sched-label">目標討論室<select id="schedRoom"></select></label>
+<label class="sched-label">排程方式<select id="schedType"><option value="once">單次指定時間</option><option value="daily">每天固定時間</option><option value="interval">固定間隔重複</option></select></label>
+<div id="schedOnceWrap"><label class="sched-label">執行日期與時間<input id="schedDateTime" type="datetime-local"></label></div>
+<div id="schedDailyWrap" hidden><label class="sched-label">每天執行時間<input id="schedTime" type="time" value="09:00"></label></div>
+<div id="schedIntervalWrap" hidden><label class="sched-label">每隔幾分鐘（5–1440）<input id="schedInterval" type="number" min="5" max="1440" step="5" value="60"></label></div>
+<div class="kb-subhead"><span class="muted kb-mini">時間到時自動送出的問題</span><button id="schedUseDraft" class="mini-btn" type="button" title="帶入目前輸入框內的文字">帶入輸入框</button></div>
+<textarea id="schedPrompt" rows="2" placeholder="輸入時間到時要問的問題或執行指示…"></textarea>
+<button id="addSchedule" class="secondary" type="button">＋ 新增排程</button>
+</div>
+<div id="scheduleQueueBar" class="sched-queue-bar" hidden></div>
+<div id="scheduleList" class="kb-list"></div>
+<p class="muted kb-mini">請保持 Edge 與共鳴分頁開啟；連接器會在背景透過鬧鐘自動喚醒分頁。若遇另一場討論進行中，會自動排隊等該場結束後立刻接續。</p>
+</div>
+</details>
 <details id="memorySettings" class="panel-group" open>
 <summary>專案背景與決策備註</summary>
 <div class="panel-group-body">
@@ -190,6 +209,6 @@
 <button id="roomMenuRename" class="room-menu-item" type="button" role="menuitem">✏️ 重新命名</button>
 <button id="roomMenuDelete" class="room-menu-item danger" type="button" role="menuitem">🗑️ 刪除討論室</button>
 </div>
-<script src="app.js?v=0.9.9"></script>
+<script src="app.js?v=0.10.0"></script>
 </body>
 </html>
