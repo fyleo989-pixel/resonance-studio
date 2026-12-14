@@ -157,7 +157,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.9.2', steps: localDiagnostics, connector: result.entries
+      website: '0.9.3', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -1146,12 +1146,12 @@ function render() {
       const nodes = r.messages.map(buildMessageArticle);
       $('messages').append(...nodes);
     }
-    $('messages').scrollTop = $('messages').scrollHeight;
+    jumpMessagesToBottom();
   } else if (r.messages.length > lastMsgCount) {
     if (lastMsgCount === 0) $('messages').replaceChildren();
     const added = r.messages.slice(lastMsgCount).map(buildMessageArticle);
     $('messages').append(...added);
-    $('messages').scrollTop = $('messages').scrollHeight;
+    jumpMessagesToBottom();
   }
   lastMsgRoomId = r.id;
   lastMsgCount = r.messages.length;
@@ -3450,30 +3450,48 @@ function scheduleScrollFabUpdate() {
     updateScrollFab();
   }
 }
-function jumpMessagesToBottom() {
+function snapMessagesToBottomNow() {
   const el = $('messages');
   if (!el) return;
-  if (typeof el.scrollTo === 'function') {
-    el.scrollTo({top: el.scrollHeight, behavior: 'smooth'});
-  } else {
-    el.scrollTop = el.scrollHeight;
+  const last = el.lastElementChild;
+  if (last && typeof last.scrollIntoView === 'function') {
+    try { last.scrollIntoView({block: 'end', behavior: 'instant'}); }
+    catch { last.scrollIntoView(false); }
   }
-  // 因應 content-visibility: auto 展開長訊息高度，補一次到底部確保精準停在最底端
-  setTimeout(() => {
-    if ($('messages')) {
-      $('messages').scrollTop = $('messages').scrollHeight;
-      updateScrollFab();
-    }
-  }, 220);
+  el.scrollTop = el.scrollHeight;
+  updateScrollFab();
+}
+function jumpMessagesToBottom() {
+  snapMessagesToBottomNow();
+  // 因長對話中歷史訊息採 content-visibility: auto 估算高度，捲到底時連續收斂確保 100% 貼齊最底端
+  let tries = 0;
+  const settle = () => {
+    const el = $('messages');
+    if (!el) return;
+    const gap = (el.scrollHeight || 0) - (el.clientHeight || 0) - (el.scrollTop || 0);
+    if (gap > 2) snapMessagesToBottomNow();
+    else updateScrollFab();
+    tries++;
+    if (tries < 6) setTimeout(settle, tries <= 2 ? 50 : 120);
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(settle);
+  else setTimeout(settle, 50);
 }
 function jumpMessagesToTop() {
   const el = $('messages');
   if (!el) return;
-  if (typeof el.scrollTo === 'function') {
-    el.scrollTo({top: 0, behavior: 'smooth'});
-  } else {
-    el.scrollTop = 0;
+  const first = el.firstElementChild;
+  if (first && typeof first.scrollIntoView === 'function') {
+    try { first.scrollIntoView({block: 'start', behavior: 'instant'}); }
+    catch { first.scrollIntoView(true); }
   }
+  el.scrollTop = 0;
+  setTimeout(() => {
+    if ($('messages')) {
+      $('messages').scrollTop = 0;
+      updateScrollFab();
+    }
+  }, 60);
 }
 if ($('scrollBottom')) $('scrollBottom').onclick = jumpMessagesToBottom;
 if ($('scrollTop')) $('scrollTop').onclick = jumpMessagesToTop;

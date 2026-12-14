@@ -232,8 +232,9 @@
 
 /* v0.9.1：輸入框與長對話渲染隔離，消除打字／注音組字卡頓 */
 .messages-wrap{position:relative;flex:1;min-height:80px;display:flex;flex-direction:column;overflow:hidden}
-.messages{contain:layout style paint;overflow-anchor:auto}
+.messages{contain:layout style paint;overflow-anchor:none}
 .message{content-visibility:auto;contain-intrinsic-size:auto 220px}
+.message:nth-last-child(-n+6){content-visibility:visible}
 footer{contain:layout style}
 .compose{contain:layout style}
 .compose textarea{will-change:contents}
