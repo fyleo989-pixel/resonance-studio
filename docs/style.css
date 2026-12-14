@@ -230,11 +230,9 @@
 .kb-tool-box textarea{font-family:Consolas,monospace;min-height:44px}
 .kb-tool-desc{font-size:10.5px;color:var(--muted);line-height:1.4}
 
-/* v0.9.1：輸入框與長對話渲染隔離，消除打字／注音組字卡頓 */
+/* v0.9.9：僅保留區塊 layout/style 隔離加速打字，移除 content-visibility:auto 與 overflow-anchor:none 以確保滾輪、頭像跳轉與最底按鈕 100% 精準平順 */
 .messages-wrap{position:relative;flex:1;min-height:80px;display:flex;flex-direction:column;overflow:hidden}
-.messages{contain:layout style paint;overflow-anchor:none}
-.message{content-visibility:auto;contain-intrinsic-size:auto 220px}
-.message:nth-last-child(-n+6){content-visibility:visible}
+.messages{contain:layout style}
 footer{contain:layout style}
 .compose{contain:layout style}
 .compose textarea{will-change:contents}

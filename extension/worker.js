@@ -612,7 +612,7 @@ async function message(tabId, payload, expectedOrigin) {
     throw error;
   }
 }
-const isProvisionalPath = p => !p || /\/c\/local[-:%]/i.test(p);
+const isProvisionalPath = p => !p || /\/c\/local[-:%]/i.test(p) || /\/project\/?$/i.test(p) || /^\/new\/?$/i.test(p);
 
 function parseDataUrl(dataUrl, fallbackMime = 'image/png') {
   const comma = (dataUrl || '').indexOf(',');

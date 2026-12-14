@@ -22,7 +22,8 @@ export async function runPageAction(m) {
         'article[data-turn="assistant"]',
         '[data-turn="assistant"]',
         '[data-message-author-role="assistant"]',
-        'article[data-testid^="conversation-turn-"]'
+        'article[data-testid^="conversation-turn-"]',
+        '[data-testid^="conversation-turn-"]'
       ],
       send: [
         'button[data-testid="send-button"]',
@@ -71,7 +72,7 @@ export async function runPageAction(m) {
         'button[aria-label*="重新生成"]'
       ],
       conversation: /^(?:\/g\/[^/]+)?\/c\/[^/?#]+(?:\/[^/?#]+)?$/,
-      landing: /^(?:\/g\/[^/]+)?\/?$/
+      landing: /^(?:\/g\/[^/]+(?:\/project)?)?\/?$/
     },
     'claude.ai': {
       composer: [
@@ -1023,7 +1024,11 @@ export async function runPageAction(m) {
 
   function liftToUserTurn(anchor) {
     if (!anchor) return null;
-    return anchor.closest?.('article, section[data-turn="user"], [data-testid^="conversation-turn"], [data-turn="user"], [data-message-author-role="user"], user-query, [data-testid="user-message"]') || anchor;
+    const lifted = anchor.closest?.('article[data-turn="user"], section[data-turn="user"], [data-testid^="conversation-turn"], [data-turn="user"], [data-message-author-role="user"], user-query, [data-testid="user-message"], article');
+    if (lifted && !queryIn(lifted, '[data-message-author-role="assistant"], [data-turn="assistant"], [data-testid="assistant-message"], model-response').length) {
+      return lifted;
+    }
+    return anchor;
   }
 
   function isUserTurnNode(el, userTurn) {
@@ -2009,9 +2014,19 @@ export async function runPageAction(m) {
     return false;
   }
 
+  function listAfter(selectors, userTurn, job) {
+    for (const selector of selectors) {
+      const found = query(selector).filter(el =>
+        visible(el) && isAfter(userTurn, el) && !isUserTurnNode(el, userTurn) && !isFooterOrDisclaimer(el) && !hasJobInRoots(el, job)
+      );
+      if (found.length) return found;
+    }
+    return [];
+  }
+
   function poll(m) {
     const route = path();
-    const isProvisional = p => !p || /\/c\/local[-:%]/i.test(p);
+    const isProvisional = p => !p || /\/c\/local[-:%]/i.test(p) || /\/project\/?$/i.test(p) || /^\/new\/?$/i.test(p);
     if (m.bound && !isProvisional(m.bound) && route !== m.bound) {
       throw Error('分頁切換了對話，請回到原對話後繼續讀回（原：' + m.bound + '，現：' + (route || '/') + '）');
     }
@@ -2046,9 +2061,7 @@ export async function runPageAction(m) {
     }
     const promptNorm = typeof m.promptNorm === 'string' ? m.promptNorm : '';
     const userTurn = liftToUserTurn(anchor);
-    let followingAnswers = list(config.answers).filter(el =>
-      isAfter(userTurn, el) && !isUserTurnNode(el, userTurn) && !isFooterOrDisclaimer(el) && !hasJobInRoots(el, m.job)
-    );
+    let followingAnswers = listAfter(config.answers, userTurn, m.job);
     let answerMode = 'selector';
     if (!followingAnswers.length) {
       followingAnswers = findFallbackAnswersAfter(userTurn, m.job, promptNorm);
@@ -2134,6 +2147,7 @@ export async function runPageAction(m) {
         textLen: text.length,
         imageCount: media.images.length,
         answerCount: followingAnswers.length,
+        distinctCount: distinctAnswers.length,
         preview: text.slice(0, 24)
       }
     };
@@ -2147,9 +2161,7 @@ export async function runPageAction(m) {
     }
     if (!anchor) return {images: []};
     const userTurn = liftToUserTurn(anchor);
-    let followingAnswers = list(config.answers).filter(el =>
-      isAfter(userTurn, el) && !isUserTurnNode(el, userTurn) && !isFooterOrDisclaimer(el) && !hasJobInRoots(el, m.job)
-    );
+    let followingAnswers = listAfter(config.answers, userTurn, m.job);
     if (!followingAnswers.length) followingAnswers = findFallbackAnswersAfter(userTurn, m.job);
     const withMedia = followingAnswers.filter(el => collectAnswerMedia(el).images.length > 0);
     const answer = withMedia.at(-1) || followingAnswers.at(-1);
