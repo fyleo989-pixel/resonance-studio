@@ -1019,7 +1019,7 @@ async function handle(m, sender) {
       job.imageSignature = imgSig;
       job.imageCount = imgCount;
       job.lastState = result.state;
-      const requiredStableMs = result.completeSignal ? 3000 : 8000;
+      const requiredStableMs = result.completeSignal ? 3800 : 8000;
       const stableMs = now - job.stableSince;
       if (result.state === 'candidate' && (job.text || imgCount > 0) && stableMs >= requiredStableMs) {
         const capturedImages = imgCount > 0

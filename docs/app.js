@@ -157,7 +157,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.9.7', steps: localDiagnostics, connector: result.entries
+      website: '0.9.8', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -571,10 +571,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.9.7') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.9.7 徹底防止誤讀提示詞）';
+    if (connection && compareVersion(connectorVersion, '0.9.8') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.9.8 完整抓取 GPT 回覆）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.9.7';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.9.8';
     }
     if (connection) refreshTabs(true);
   } catch {
@@ -1019,7 +1019,7 @@ function render() {
     pin.append(avatar, pinName);
     if (message.round) pin.append(node('span', 'speaker-pin-round', '第 ' + message.round + ' 輪'));
     pin.onclick = () => {
-      article.scrollIntoView?.({behavior: 'smooth', block: 'start'});
+      scrollToMessageTop(article);
     };
 
     const bubble = node('div', 'bubble');
@@ -3488,6 +3488,41 @@ function jumpMessagesToBottom() {
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(settle);
   else setTimeout(settle, 50);
 }
+let activeMessageScrollToken = 0;
+function scrollToMessageTop(article) {
+  const el = $('messages');
+  if (!el || !article) return;
+  const token = ++activeMessageScrollToken;
+  const alignOnce = () => {
+    if (token !== activeMessageScrollToken) return false;
+    if (typeof article.getBoundingClientRect === 'function' && typeof el.getBoundingClientRect === 'function') {
+      const targetTop = el.getBoundingClientRect().top + 16;
+      const delta = article.getBoundingClientRect().top - targetTop;
+      if (Math.abs(delta) <= 3) return false;
+      if (delta < 0 && (el.scrollTop || 0) <= 0) return false;
+      el.scrollTop = Math.max(0, (el.scrollTop || 0) + delta);
+      updateScrollFab();
+      return true;
+    }
+    if (typeof article.scrollIntoView === 'function') {
+      try { article.scrollIntoView({block: 'start', behavior: 'instant'}); }
+      catch { article.scrollIntoView(true); }
+    }
+    updateScrollFab();
+    return false;
+  };
+  // 先即時捲動到該則回覆的頂端，再連續微調校正，徹底避免 content-visibility: auto 展開舊訊息高度導致偏移到別則回覆
+  alignOnce();
+  let tries = 0;
+  const settle = () => {
+    if (token !== activeMessageScrollToken) return;
+    alignOnce();
+    tries++;
+    if (tries < 6) setTimeout(settle, tries <= 2 ? 40 : 90);
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(settle);
+  else setTimeout(settle, 40);
+}
 function jumpMessagesToTop() {
   const el = $('messages');
   if (!el) return;
@@ -3508,6 +3543,9 @@ if ($('scrollBottom')) $('scrollBottom').onclick = jumpMessagesToBottom;
 if ($('scrollTop')) $('scrollTop').onclick = jumpMessagesToTop;
 if ($('messages')?.addEventListener) {
   $('messages').addEventListener('scroll', scheduleScrollFabUpdate, {passive: true});
+  const cancelAutoScroll = () => { activeMessageScrollToken++; };
+  $('messages').addEventListener('wheel', cancelAutoScroll, {passive: true});
+  $('messages').addEventListener('touchstart', cancelAutoScroll, {passive: true});
 }
 if (typeof window !== 'undefined' && window.addEventListener) {
   window.addEventListener('resize', scheduleScrollFabUpdate, {passive: true});

@@ -42,15 +42,21 @@ export async function runPageAction(m) {
       ],
       stop: [
         'button[data-testid="stop-button"]',
+        '[data-testid="stop-button"]',
+        'button[data-testid*="stop" i]',
         'button[aria-label="Stop generating"]',
         'button[aria-label="Stop streaming"]',
+        'button[aria-label="Stop"]',
         'button[aria-label*="Stop generating" i]',
         'button[aria-label*="Stop streaming" i]',
-        'button[aria-label*="停止"]'
+        'button[aria-label*="Stop response" i]',
+        'button[aria-label*="停止"]',
+        'button[aria-label*="中斷"]'
       ],
       streaming: [
         '.result-streaming',
-        '[data-is-streaming="true"]'
+        '[data-is-streaming="true"]',
+        '[data-testid="streaming-indicator"]'
       ],
       complete: [
         'button[data-testid="copy-turn-action-button"]',
@@ -1297,14 +1303,19 @@ export async function runPageAction(m) {
     const markdowns = allMarkdowns.filter(node =>
       !allMarkdowns.some(other => other !== node && containsCrossingShadow(other, node))
     );
+    let mdJoined = '';
     if (markdowns.length) {
-      const joined = markdowns
+      mdJoined = markdowns
         .map(n => sanitizeExtractedText(domToMarkdown(n)) || sanitizeExtractedText((n.innerText || n.textContent || '').trim()))
         .filter(Boolean)
         .join('\n\n');
-      if (joined) return joined;
     }
-    return sanitizeExtractedText(domToMarkdown(el)) || sanitizeExtractedText(cleanText(el));
+    const wholeMd = sanitizeExtractedText(domToMarkdown(el)) || sanitizeExtractedText(cleanText(el));
+    // 若整個回答容器還有位於 .markdown 之外的大段正文（例如新版分段卡片或混合排版），以較完整者為準
+    if (mdJoined && (!wholeMd || wholeMd.length <= mdJoined.length + 120)) {
+      return mdJoined;
+    }
+    return wholeMd || mdJoined;
   }
 
   function overlapsComposer(el, comp) {
@@ -1988,8 +1999,8 @@ export async function runPageAction(m) {
     while (group && group !== document.body && !containsCrossingShadow(group, anchor)) {
       for (const selector of config.complete) {
         const matches = queryIn(group, selector);
-        // 排除位於程式碼區塊內的複製按鈕，避免串流中途誤判完成
-        if (matches.some(btn => visible(btn) && !btn.closest?.('pre, code'))) {
+        // 排除位於程式碼區塊、表格或正文區內部的複製按鈕（例如 ChatGPT 表格右上角複製鍵），避免生成到一半就誤判完成！
+        if (matches.some(btn => visible(btn) && !btn.closest?.('pre, code, table, .markdown, .prose'))) {
           return true;
         }
       }
@@ -2050,7 +2061,11 @@ export async function runPageAction(m) {
       const md = collectAnswerMedia(el);
       return md.images.length > 0 || md.pendingCount > 0;
     });
-    const answer = nonEmptyAnswers.at(-1) || followingAnswers.filter(el => !isFooterOrDisclaimer(el) && !isUserTurnNode(el, userTurn)).at(-1);
+    // 去嵌套重複：若多個節點彼此包含，僅保留最外層容器；若同一回合被拆成多個並列回答區塊，依序全部合併以免漏抓前段！
+    const distinctAnswers = nonEmptyAnswers.filter(el =>
+      !nonEmptyAnswers.some(other => other !== el && containsCrossingShadow(other, el))
+    );
+    const answer = distinctAnswers.at(-1) || followingAnswers.filter(el => !isFooterOrDisclaimer(el) && !isUserTurnNode(el, userTurn)).at(-1);
     if (!answer) {
       if (first(config.stop)) {
         return {
@@ -2066,12 +2081,23 @@ export async function runPageAction(m) {
         diagnostic: {phase: 'no-answer', path: route || '/', anchorMode, userCount: users.length, answerCount: 0}
       };
     }
-    const rawText = extractText(answer);
-    const text = (isDisclaimerText(rawText) || isResonancePromptText(rawText, promptNorm)) ? '' : rawText;
+    const textParts = [];
+    const seenPartNorms = new Set();
+    const targets = distinctAnswers.length ? distinctAnswers : [answer];
+    for (const targetEl of targets) {
+      const partRaw = extractText(targetEl);
+      if (!partRaw || isDisclaimerText(partRaw) || isResonancePromptText(partRaw, promptNorm)) continue;
+      const partNorm = normal(partRaw);
+      if (!partNorm || seenPartNorms.has(partNorm)) continue;
+      seenPartNorms.add(partNorm);
+      textParts.push(partRaw);
+    }
+    const text = textParts.join('\n\n').trim();
     const answerScope = findAnswerContainer(answer);
     const media = collectAnswerMedia(answer);
     const hasComplete = completed(answerScope || answer, userTurn);
-    if (isStreaming(answerScope || answer) || media.pendingCount > 0 || isImageGeneratingInScope(answerScope, hasComplete)) {
+    const anyStreaming = targets.some(el => isStreaming(findAnswerContainer(el) || el));
+    if (anyStreaming || media.pendingCount > 0 || isImageGeneratingInScope(answerScope, hasComplete)) {
       return {
         state: 'generating',
         path: route,
