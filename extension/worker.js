@@ -567,9 +567,23 @@ async function aiTab(key, ai, open, options = {}) {
     } catch {}
   }
 
-  // 4. 確實沒有對應分頁時，才開啟一個新分頁
+  // 4. 確實沒有對應分頁時，才開啟一個新分頁（帶入同視窗 windowId 避免跨視窗 openerTabId 報錯）
   const targetUrl = validResume || baseUrl;
-  const tab = await chrome.tabs.create({url:targetUrl,active:true,openerTabId:Number(key.split(':')[1])});
+  const createOpts = {url: targetUrl, active: true};
+  if (Number.isInteger(senderWindowId) && senderWindowId > 0) {
+    createOpts.windowId = senderWindowId;
+    const openerId = Number(key.split(':')[1]);
+    if (Number.isInteger(openerId) && openerId > 0) createOpts.openerTabId = openerId;
+  }
+  let tab;
+  try {
+    tab = await chrome.tabs.create(createOpts);
+  } catch {
+    const fallbackOpts = {url: targetUrl, active: true};
+    if (Number.isInteger(senderWindowId) && senderWindowId > 0) fallbackOpts.windowId = senderWindowId;
+    try { tab = await chrome.tabs.create(fallbackOpts); }
+    catch { tab = await chrome.tabs.create({url: targetUrl, active: true}); }
+  }
   await put(key,tab.id);
   return {tab, reused: targetUrl !== baseUrl, skippedNonChatPath};
 }
@@ -1070,10 +1084,20 @@ async function handle(m, sender) {
       if (!job || job.scope !== scope || job.tabId !== tab.id) throw Error('原回合連線已遺失，請手動貼回答案');
       if (job.state === 'complete') return {state:'complete',text:job.text,images:job.images || undefined};
       const result = await message(tab.id,{action:'poll',job:m.job,bound:job.bound,promptNorm:job.promptNorm || '',allowGeneric},expectedOrigin);
-      // 雙重把關：若回傳文字去空白後（>= 6 字）只是本回合送出的提示詞子字串且無圖片，絕不誤當成 AI 回答
+      // 雙重把關：若回傳文字去空白／去自動連結與 Markdown 標記後（>= 6 字）只是本回合送出的提示詞子字串且無圖片，絕不誤當成 AI 回答
+      const stripMarkup = s => String(s || '').replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1').replace(/[*_~`#>|\[\]()]+/g, '').replace(/[\s\u200b]+/g, '');
       const normCandidate = (result.text || '').replace(/[\s\u200b]+/g, '');
+      const plainCandidate = stripMarkup(result.text || '');
+      const plainPrompt = job.promptNorm ? stripMarkup(job.promptNorm) : '';
       const imgCount = Number(result.imageCount) || 0;
-      if (result.state === 'candidate' && imgCount === 0 && job.promptNorm && normCandidate.length >= 6 && job.promptNorm.includes(normCandidate)) {
+      const isPromptEcho = Boolean(
+        imgCount === 0 && (
+          /^(?:【常駐參考網址：|【MCP\s*(?:資源|工具結果)：|討論紀錄：\s*(?:尚無其他意見)?$|尚無其他意見$)/.test((result.text || '').trim()) ||
+          (job.promptNorm && normCandidate.length >= 6 && job.promptNorm.includes(normCandidate)) ||
+          (plainPrompt && plainCandidate.length >= 6 && plainPrompt.includes(plainCandidate))
+        )
+      );
+      if (result.state === 'candidate' && isPromptEcho) {
         result.state = 'waiting';
         result.text = '';
         result.reason = 'response-not-found';

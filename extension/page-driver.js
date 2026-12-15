@@ -959,7 +959,10 @@ export async function runPageAction(m) {
           const href = node.getAttribute?.('href') || '';
           const inner = renderChildren(node, ctx).trim();
           if (/^https?:\/\//i.test(href)) {
-            return '[' + (inner || href) + '](' + href + ')';
+            if (!inner || inner === href || inner.replace(/\/+$/, '') === href.replace(/\/+$/, '')) {
+              return href;
+            }
+            return '[' + inner + '](' + href + ')';
           }
           return inner;
         }
@@ -998,24 +1001,41 @@ export async function runPageAction(m) {
       .trim();
   }
 
+  function stripPromptMarkup(s) {
+    return String(s || '')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1')
+      .replace(/[*_~`#>|\[\]()]+/g, '')
+      .replace(/[\s\u200b]+/g, '');
+  }
+
   function isResonancePromptText(str, promptNorm = '') {
     const t = String(str || '').trim();
     if (!t) return false;
-    if (/^(?:〔共鳴回合\s|接續我們在《共鳴》的同一個討論|你是《共鳴》的平等討論參與者|請以繁體中文獨立回答以下問題|接續我們的對話，請以繁體中文獨立回答|討論紀錄：\s*(?:尚無其他意見)?$|尚無其他意見$|常駐知識庫與\s*MCP\s*資料)/.test(t)) {
+    if (/^(?:〔共鳴回合\s|接續我們在《共鳴》的同一個討論|你是《共鳴》的平等討論參與者|請以繁體中文獨立回答以下問題|接續我們的對話，請以繁體中文獨立回答|討論紀錄：\s*(?:尚無其他意見)?$|尚無其他意見$|常駐知識庫與\s*MCP\s*資料|【常駐參考網址：|【MCP\s*(?:資源|工具結果)：|【附加(?:檔案|網站)：|專案背景：|決策備註：)/.test(t)) {
       return true;
     }
     if (t.includes('〔共鳴回合 ') ||
         t.includes('自你上次發言後的新進展：') ||
         t.includes('常駐知識庫與 MCP 資料（所有參與 AI 共享）：') ||
+        t.includes('【常駐參考網址：') ||
         t.includes('【最新附加檔案正文：') ||
         t.includes('【AI 生成圖片接力】')) {
       return true;
     }
-    // 終極防呆：若候選文字去空白後（>= 6 字）完完全全是本回合送給 AI 的提示詞子字串，
-    // 100% 必為誤掃使用者氣泡內的段落碎片（例如「討論紀錄：尚無其他意見」），絕非 AI 回答！
+    // 終極防呆：若候選文字（含移除自動連結 [url](url) 與 Markdown 符號後）完全屬於本回合提示詞子字串，
+    // 100% 必為誤掃使用者氣泡內的段落碎片，絕非 AI 回答！
     if (promptNorm && typeof promptNorm === 'string') {
       const candNorm = normal(t);
       if (candNorm.length >= 6 && promptNorm.includes(candNorm)) {
+        return true;
+      }
+      const promptPlain = stripPromptMarkup(promptNorm);
+      const candPlain = stripPromptMarkup(t);
+      if (candPlain.length >= 6 && promptPlain.includes(candPlain)) {
+        return true;
+      }
+      const lines = t.split(/\r?\n/).map(stripPromptMarkup).filter(l => l.length >= 6);
+      if (lines.length >= 2 && lines.every(l => promptPlain.includes(l))) {
         return true;
       }
     }
@@ -1440,9 +1460,14 @@ export async function runPageAction(m) {
     if (blocks.length) return blocks;
     // 備援 3：若已知主流平台仍在串流生成且尚未渲染出回答容器，先等待而非急著掃兄弟節點
     if (configuration[host] && first(config.stop)) return [];
-    // 只從完整 userTurn 往上找後續兄弟節點（絕不掃描使用者氣泡內的 <p> 兄弟節點！）
+    // 只從完整 userTurn 往上找後續兄弟節點；若 cur 還在段落／行內層（P/SPAN/LI 等），直接先爬升出使用者氣泡，絕不把同一則提問的其他段落當成 AI 回答！
+    const inlineOrParaTags = new Set(['P', 'SPAN', 'LI', 'UL', 'OL', 'CODE', 'PRE', 'BLOCKQUOTE', 'A', 'STRONG', 'EM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
     let cur = userTurn;
     while (cur && cur !== scope && cur !== document.body) {
+      if (inlineOrParaTags.has(cur.tagName)) {
+        cur = parentCrossingShadow(cur);
+        continue;
+      }
       const nextSiblings = [];
       let sib = cur.nextElementSibling;
       while (sib) {
@@ -2131,6 +2156,17 @@ export async function runPageAction(m) {
         diagnostic: {phase: 'empty-answer', path: route || '/', anchorMode, answerMode, answerCount: followingAnswers.length}
       };
     }
+    const extraDiag = (answerMode === 'fallback' || users.length === 0)
+      ? (() => {
+          const dom = inspectDom(m.job);
+          return {
+            userTag: userTurn?.tagName?.toLowerCase(),
+            ansTag: answer?.tagName?.toLowerCase(),
+            testIds: (dom.testIds || []).slice(0, 12),
+            dataKeys: (dom.dataKeys || []).slice(0, 12)
+          };
+        })()
+      : undefined;
     return {
       state: 'candidate',
       path: route,
@@ -2148,7 +2184,8 @@ export async function runPageAction(m) {
         imageCount: media.images.length,
         answerCount: followingAnswers.length,
         distinctCount: distinctAnswers.length,
-        preview: text.slice(0, 24)
+        preview: text.slice(0, 24),
+        ...(extraDiag ? {domSummary: extraDiag} : {})
       }
     };
   }
