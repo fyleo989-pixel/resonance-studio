@@ -254,5 +254,9 @@ footer{contain:layout style}
 .sched-pill{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;background:color-mix(in srgb,var(--accent) 16%,var(--panel));color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);white-space:nowrap}
 .sched-tags{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .room-sched-mark{font-size:11px;opacity:.85;flex:none;margin-right:2px}
+.sched-form-actions{display:flex;gap:6px;align-items:center}
+.sched-form-actions button{flex:1}
+.sched-edit-banner{padding:6px 8px;border-radius:7px;font-size:11.5px;font-weight:600;color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--panel));border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line))}
+.kb-card.editing{border-color:var(--accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}
 
 

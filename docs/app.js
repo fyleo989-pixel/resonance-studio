@@ -263,7 +263,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.10.0', steps: localDiagnostics, connector: result.entries
+      website: '0.10.1', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -2097,6 +2097,58 @@ function renderKnowledgePanel() {
 
 let lastSchedRoomSig = '';
 let schedDateInited = false;
+let editingScheduleId = null;
+function syncSchedTypeFields() {
+  const t = $('schedType')?.value || 'once';
+  if ($('schedOnceWrap')) $('schedOnceWrap').hidden = t !== 'once';
+  if ($('schedDailyWrap')) $('schedDailyWrap').hidden = t !== 'daily';
+  if ($('schedIntervalWrap')) $('schedIntervalWrap').hidden = t !== 'interval';
+}
+function resetScheduleForm(keepRoom = true) {
+  editingScheduleId = null;
+  if ($('schedEditBanner')) {
+    $('schedEditBanner').hidden = true;
+    $('schedEditBanner').textContent = '';
+  }
+  if ($('addSchedule')) {
+    $('addSchedule').textContent = '＋ 新增排程';
+    $('addSchedule').className = 'secondary';
+  }
+  if ($('cancelEditSchedule')) $('cancelEditSchedule').hidden = true;
+  if ($('schedPrompt')) $('schedPrompt').value = '';
+  if (!keepRoom && $('schedRoom')) $('schedRoom').value = data.active;
+  if ($('schedDateTime')) $('schedDateTime').value = formatDateTimeLocal(Date.now() + 10 * 60 * 1000);
+}
+function startEditSchedule(item) {
+  if (!item) return;
+  editingScheduleId = item.id;
+  if ($('scheduleSettings')) $('scheduleSettings').open = true;
+  if ($('schedRoom') && data.rooms.some(x => x.id === item.roomId)) {
+    $('schedRoom').value = item.roomId;
+  }
+  if ($('schedType')) $('schedType').value = item.type || 'once';
+  syncSchedTypeFields();
+  if ($('schedDateTime')) {
+    const dtTs = item.runAt && item.runAt > 0 ? item.runAt : (Date.now() + 10 * 60 * 1000);
+    $('schedDateTime').value = formatDateTimeLocal(dtTs);
+  }
+  if ($('schedTime')) $('schedTime').value = item.dailyTime || '09:00';
+  if ($('schedInterval')) $('schedInterval').value = String(item.intervalMinutes || 60);
+  if ($('schedPrompt')) $('schedPrompt').value = item.prompt || '';
+  const targetRoom = data.rooms.find(x => x.id === item.roomId);
+  if ($('schedEditBanner')) {
+    $('schedEditBanner').hidden = false;
+    $('schedEditBanner').textContent = '✎ 正在編輯排程：' + (targetRoom ? targetRoom.name : '未知討論室') + '（' + describeScheduleRule(item) + '）';
+  }
+  if ($('addSchedule')) {
+    $('addSchedule').textContent = '💾 儲存修改';
+    $('addSchedule').className = 'primary';
+  }
+  if ($('cancelEditSchedule')) $('cancelEditSchedule').hidden = false;
+  renderSchedulePanel();
+  $('schedFormBox')?.scrollIntoView?.({behavior: 'smooth', block: 'nearest'});
+  $('schedPrompt')?.focus?.();
+}
 function renderSchedulePanel() {
   const badge = $('scheduleBadge');
   const activeCount = schedules.filter(s => s.enabled).length;
@@ -2178,7 +2230,8 @@ function renderSchedulePanel() {
   for (const item of ordered) {
     const targetRoom = data.rooms.find(x => x.id === item.roomId);
     const roomLabel = targetRoom ? targetRoom.name : '（已刪除討論室）';
-    const card = node('div', 'kb-card');
+    const isEditing = editingScheduleId === item.id;
+    const card = node('div', 'kb-card' + (isEditing ? ' editing' : ''));
     const top = node('div', 'kb-card-top');
     const checkLabel = node('label', 'kb-card-check');
     const cb = node('input');
@@ -2204,6 +2257,17 @@ function renderSchedulePanel() {
     checkLabel.append(cb, titleSpan);
 
     const acts = node('div', 'kb-card-actions');
+    const editBtn = node('button', 'mini-btn', isEditing ? '編輯中' : '✎');
+    editBtn.type = 'button';
+    editBtn.title = isEditing ? '點擊取消編輯' : '編輯此排程的時間、討論室或問題內容';
+    editBtn.onclick = () => {
+      if (editingScheduleId === item.id) {
+        resetScheduleForm();
+        renderSchedulePanel();
+      } else {
+        startEditSchedule(item);
+      }
+    };
     const runNowBtn = node('button', 'mini-btn', '▶');
     runNowBtn.type = 'button';
     runNowBtn.title = '立刻執行此排程（若目前忙碌則加入排隊）';
@@ -2216,13 +2280,14 @@ function renderSchedulePanel() {
     delBtn.type = 'button';
     delBtn.title = '刪除此排程';
     delBtn.onclick = () => {
+      if (editingScheduleId === item.id) resetScheduleForm();
       schedules = schedules.filter(x => x.id !== item.id);
       scheduleQueue = scheduleQueue.filter(q => q.scheduleId !== item.id);
       saveSchedules();
       render();
       status('已刪除排程');
     };
-    acts.append(runNowBtn, delBtn);
+    acts.append(editBtn, runNowBtn, delBtn);
     top.append(checkLabel, acts);
 
     const tags = node('div', 'sched-tags');
@@ -3784,12 +3849,6 @@ if ($('addMcpServer')) {
 }
 
 if ($('schedType')) {
-  const syncSchedTypeFields = () => {
-    const t = $('schedType').value;
-    if ($('schedOnceWrap')) $('schedOnceWrap').hidden = t !== 'once';
-    if ($('schedDailyWrap')) $('schedDailyWrap').hidden = t !== 'daily';
-    if ($('schedIntervalWrap')) $('schedIntervalWrap').hidden = t !== 'interval';
-  };
   $('schedType').onchange = syncSchedTypeFields;
   syncSchedTypeFields();
 }
@@ -3801,6 +3860,13 @@ if ($('schedUseDraft')) {
     status('已將目前輸入框文字帶入排程問題');
   };
 }
+if ($('cancelEditSchedule')) {
+  $('cancelEditSchedule').onclick = () => {
+    resetScheduleForm();
+    renderSchedulePanel();
+    status('已取消編輯排程');
+  };
+}
 if ($('addSchedule')) {
   $('addSchedule').onclick = () => {
     const targetRoomId = $('schedRoom')?.value || data.active;
@@ -3810,6 +3876,7 @@ if ($('addSchedule')) {
     const prompt = ($('schedPrompt')?.value || '').trim();
     if (!prompt) return status('請先輸入時間到時要送出的問題');
     const now = Date.now();
+    const editingItem = editingScheduleId ? schedules.find(x => x.id === editingScheduleId) : null;
     let runAt = 0;
     let dailyTime = '09:00';
     let intervalMinutes = 60;
@@ -3817,7 +3884,9 @@ if ($('addSchedule')) {
       const rawDt = $('schedDateTime')?.value || '';
       const parsed = rawDt ? new Date(rawDt).getTime() : NaN;
       if (!Number.isFinite(parsed)) return status('請選擇有效的執行日期與時間');
-      if (parsed <= now + 5000) return status('單次排程時間必須晚於現在');
+      if ((!editingItem || editingItem.enabled || parsed !== editingItem.runAt) && parsed <= now + 5000) {
+        return status('單次排程時間必須晚於現在');
+      }
       runAt = parsed;
     } else if (type === 'daily') {
       const rawT = ($('schedTime')?.value || '09:00').trim();
@@ -3825,6 +3894,32 @@ if ($('addSchedule')) {
       dailyTime = rawT;
     } else {
       intervalMinutes = Math.max(5, Math.min(1440, parseInt($('schedInterval')?.value, 10) || 60));
+    }
+    if (editingItem) {
+      editingItem.roomId = targetRoom.id;
+      editingItem.type = type;
+      editingItem.runAt = runAt;
+      editingItem.dailyTime = dailyTime;
+      editingItem.intervalMinutes = intervalMinutes;
+      editingItem.prompt = prompt.slice(0, 6000);
+      // 若單次排程原本已執行完（停用），編輯成未來新時間時自動重新啟用
+      if (type === 'once' && runAt > now + 5000) {
+        editingItem.enabled = true;
+      }
+      editingItem.nextRunAt = editingItem.enabled ? computeNextRunAt(editingItem, now) : 0;
+      editingItem.lastStatus = '已更新設定';
+      // 同步更新仍在佇列等候中的副本
+      for (const q of scheduleQueue) {
+        if (q.scheduleId === editingItem.id) {
+          q.roomId = editingItem.roomId;
+          q.prompt = editingItem.prompt;
+        }
+      }
+      resetScheduleForm();
+      saveSchedules();
+      render();
+      status('已更新排程：「' + targetRoom.name + '」' + (editingItem.enabled && editingItem.nextRunAt ? ('將於 ' + formatScheduleTime(editingItem.nextRunAt) + ' 執行') : '（目前停用）'));
+      return;
     }
     const item = {
       id: uuid(),
@@ -3842,10 +3937,7 @@ if ($('addSchedule')) {
     };
     item.nextRunAt = computeNextRunAt(item, now);
     schedules.push(item);
-    if ($('schedPrompt')) $('schedPrompt').value = '';
-    if (type === 'once' && $('schedDateTime')) {
-      $('schedDateTime').value = formatDateTimeLocal(Date.now() + 10 * 60 * 1000);
-    }
+    resetScheduleForm();
     saveSchedules();
     render();
     status('已新增排程：「' + targetRoom.name + '」將於 ' + formatScheduleTime(item.nextRunAt) + ' 自動啟動');
@@ -3906,6 +3998,7 @@ if ($('roomMenuDelete')) {
     const beforeSched = schedules.length;
     schedules = schedules.filter(s => s.roomId !== id);
     scheduleQueue = scheduleQueue.filter(q => q.roomId !== id);
+    if (editingScheduleId && !schedules.some(s => s.id === editingScheduleId)) resetScheduleForm();
     if (schedules.length !== beforeSched) saveSchedules();
     save();
     render();
