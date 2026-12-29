@@ -1377,11 +1377,23 @@ export async function runPageAction(m) {
     return false;
   }
 
+  const EXACT_FILENAME_RE = /^[^/\\:*?"<>|\r\n]{1,115}\.(?:txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf|pdf|docx|doc|xlsx|xls|pptx|ppt|zip|tar|gz|epub|ics|odt|ods|odp)$/i;
+
+  function extractChipFilename(rawText) {
+    const lines = String(rawText || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    for (const line of lines.slice(0, 3)) {
+      if (line.length >= 4 && line.length <= 130 && EXACT_FILENAME_RE.test(line)) {
+        return sanitizeFilename(line, '');
+      }
+    }
+    return '';
+  }
+
   function collectAnswerFiles(answer) {
     const scope = findAnswerContainer(answer) || answer;
     if (!scope) return {files: [], signature: ''};
     const scopes = [scope];
-    // Claude 側邊 Artifact 面板若有可下載連結，一併納入掃描
+    // Claude 側邊 Artifact 面板若有可下載連結或檔案內容，一併納入掃描
     if (host === 'claude.ai') {
       const artifactPanels = query('[data-testid*="artifact" i], [class*="artifact-panel" i], [class*="ArtifactPanel" i]').filter(visible);
       for (const p of artifactPanels) {
@@ -1390,6 +1402,10 @@ export async function runPageAction(m) {
     }
     const found = [];
     const seen = new Set();
+    const seenNames = new Set();
+    const msgIdFallback = (scope.closest?.('[data-message-id]') || queryIn(scope, '[data-message-id]').at(-1))?.getAttribute?.('data-message-id') || '';
+
+    // 階段 1：掃描標準下載連結 <a href> / <a download>
     for (const sc of scopes) {
       const anchors = queryIn(sc, 'a[href], a[download]').filter(visible);
       for (const a of anchors) {
@@ -1406,12 +1422,13 @@ export async function runPageAction(m) {
         const key = (href.startsWith('data:') ? href.slice(0, 96) : href) + '|' + name;
         if (seen.has(key)) continue;
         seen.add(key);
+        seenNames.add(name.toLowerCase());
         const msgIdHolder = a.closest?.('[data-message-id]') || scope.closest?.('[data-message-id]') || queryIn(scope, '[data-message-id]').at(-1);
         found.push({
           kind: /^sandbox:/i.test(href) ? 'sandbox' : 'link',
           href,
           sandboxPath: /^sandbox:/i.test(href) ? href.replace(/^sandbox:/i, '') : '',
-          messageId: msgIdHolder?.getAttribute?.('data-message-id') || '',
+          messageId: msgIdHolder?.getAttribute?.('data-message-id') || msgIdFallback,
           name,
           label
         });
@@ -1419,7 +1436,81 @@ export async function runPageAction(m) {
       }
       if (found.length >= 4) break;
     }
-    const signature = found.map(f => f.name + '@' + (f.href.startsWith('data:') ? f.href.length : f.href)).join('|');
+
+    // 階段 2：掃描 ChatGPT / Claude / Gemini 的檔案下載卡片按鈕（如 ChatGPT 新版以 <button> 或 <a> 無 href 呈現檔名卡片）
+    if (found.length < 4) {
+      const chipSelector = host === 'chatgpt.com'
+        ? 'button, [role="button"], a, [data-testid*="file" i], [data-testid*="attachment" i], [class*="file" i]'
+        : 'button, [role="button"], [data-testid*="file" i], [data-testid*="download" i]';
+      for (const sc of scopes) {
+        const chips = queryIn(sc, chipSelector).filter(el => visible(el) && !el.closest?.('pre, code'));
+        for (const chip of chips) {
+          const rawText = (chip.innerText || chip.textContent || chip.getAttribute?.('aria-label') || chip.getAttribute?.('title') || '').trim();
+          if (!rawText || rawText.length > 220) continue;
+          const fname = extractChipFilename(rawText);
+          if (!fname || seenNames.has(fname.toLowerCase())) continue;
+          seenNames.add(fname.toLowerCase());
+          const msgIdHolder = chip.closest?.('[data-message-id]') || scope.closest?.('[data-message-id]') || queryIn(scope, '[data-message-id]').at(-1);
+          found.push({
+            kind: host === 'chatgpt.com' ? 'chatgpt-chip' : 'chip',
+            href: '',
+            sandboxPath: host === 'chatgpt.com' ? ('/mnt/data/' + fname) : '',
+            messageId: msgIdHolder?.getAttribute?.('data-message-id') || msgIdFallback,
+            name: fname,
+            label: rawText.slice(0, 120)
+          });
+          if (found.length >= 4) break;
+        }
+        if (found.length >= 4) break;
+      }
+    }
+
+    // 階段 3：ChatGPT 有時把檔案卡渲染成純文字檔名行（無 button 標籤），檢查回答內的獨立檔名葉節點
+    if (host === 'chatgpt.com' && found.length < 4) {
+      const leaves = queryIn(scope, 'span, div, p').filter(el =>
+        visible(el) && el.children.length === 0 && !el.closest?.('pre, code, table')
+      );
+      for (const el of leaves) {
+        const fname = extractChipFilename(el.textContent || '');
+        if (!fname || seenNames.has(fname.toLowerCase())) continue;
+        seenNames.add(fname.toLowerCase());
+        const msgIdHolder = el.closest?.('[data-message-id]') || scope.closest?.('[data-message-id]') || queryIn(scope, '[data-message-id]').at(-1);
+        found.push({
+          kind: 'chatgpt-chip',
+          href: '',
+          sandboxPath: '/mnt/data/' + fname,
+          messageId: msgIdHolder?.getAttribute?.('data-message-id') || msgIdFallback,
+          name: fname,
+          label: fname
+        });
+        if (found.length >= 4) break;
+      }
+    }
+
+    // 階段 4：Claude 側邊 Artifact 面板文字檔案擷取（若沒有直接下載連結但看得到檔名與內容）
+    if (host === 'claude.ai' && found.length < 4) {
+      for (const sc of scopes.slice(1)) {
+        const headText = (sc.querySelector?.('h1, h2, h3, [data-testid*="title" i], header')?.textContent || '').trim();
+        const fname = extractChipFilename(headText);
+        if (!fname || seenNames.has(fname.toLowerCase())) continue;
+        const contentNode = sc.querySelector?.('pre code, pre, textarea, .standard-markdown, .prose');
+        const bodyText = (contentNode?.textContent || '').trim();
+        if (bodyText.length >= 10) {
+          seenNames.add(fname.toLowerCase());
+          found.push({
+            kind: 'artifact-text',
+            href: '',
+            sandboxPath: '',
+            messageId: '',
+            name: fname,
+            label: fname,
+            inlineText: bodyText.slice(0, 250000)
+          });
+        }
+      }
+    }
+
+    const signature = found.map(f => f.name + '@' + (f.href ? (f.href.startsWith('data:') ? f.href.length : f.href) : f.kind)).join('|');
     return {files: found, signature};
   }
 
@@ -1429,7 +1520,7 @@ export async function runPageAction(m) {
     for (const t of targets || []) {
       const info = collectAnswerFiles(t);
       for (const f of info.files) {
-        const key = (f.href.startsWith('data:') ? f.href.slice(0, 96) : f.href) + '|' + f.name;
+        const key = (f.href ? (f.href.startsWith('data:') ? f.href.slice(0, 96) : f.href) : f.kind) + '|' + f.name.toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
         all.push(f);
@@ -1437,7 +1528,7 @@ export async function runPageAction(m) {
       }
       if (all.length >= 4) break;
     }
-    const signature = all.map(f => f.name + '@' + (f.href.startsWith('data:') ? f.href.length : f.href)).join('|');
+    const signature = all.map(f => f.name + '@' + (f.href ? (f.href.startsWith('data:') ? f.href.length : f.href) : f.kind)).join('|');
     return {files: all, signature};
   }
 
@@ -1461,112 +1552,375 @@ export async function runPageAction(m) {
     });
   }
 
-  async function resolveChatGptSandboxUrl(sandboxPath, messageId) {
-    if (host !== 'chatgpt.com' || !sandboxPath) return '';
-    const convMatch = (location.pathname || '').match(/\/c\/([^/?#]+)/);
-    const convId = convMatch ? convMatch[1] : '';
-    if (!convId) return '';
-    let token = '';
+  async function getChatGptAuthToken() {
+    if (host !== 'chatgpt.com') return '';
     try {
       const ses = await fetch('/api/auth/session', {credentials: 'include'});
       if (ses.ok) {
         const j = await ses.json().catch(() => null);
-        if (j?.accessToken) token = j.accessToken;
+        if (j?.accessToken) return j.accessToken;
       }
     } catch {}
-    const qs = new URLSearchParams();
-    if (messageId) qs.set('message_id', messageId);
-    qs.set('sandbox_path', sandboxPath);
-    const endpoint = '/backend-api/conversation/' + encodeURIComponent(convId) + '/interpreter/download?' + qs.toString();
-    try {
-      const res = await fetch(endpoint, {
-        credentials: 'include',
-        headers: token ? {Authorization: 'Bearer ' + token} : {}
-      });
-      if (!res.ok) return '';
-      const data = await res.json().catch(() => null);
-      return data?.download_url || data?.url || '';
-    } catch {
-      return '';
-    }
+    return '';
   }
 
-  async function captureAnswerFiles(targets) {
+  async function resolveChatGptSandboxUrl(sandboxPath, messageId, token = '', convIdOverride = '', debugLog = null) {
+    if (host !== 'chatgpt.com' || !sandboxPath) return '';
+    const convMatch = (location.pathname || '').match(/\/c\/([^/?#]+)/);
+    const convId = convIdOverride || (convMatch ? convMatch[1] : '');
+    if (!convId) {
+      debugLog?.push('sandbox:no-convId');
+      return '';
+    }
+    const authToken = token || await getChatGptAuthToken();
+    const headers = authToken ? {Authorization: 'Bearer ' + authToken} : {};
+    const pathsToTry = [sandboxPath];
+    if (!sandboxPath.startsWith('/mnt/data/')) {
+      pathsToTry.push('/mnt/data/' + sandboxPath.replace(/^\/+/, ''));
+    }
+    for (const sp of pathsToTry) {
+      const qs = new URLSearchParams();
+      if (messageId) qs.set('message_id', messageId);
+      qs.set('sandbox_path', sp);
+      const endpoint = '/backend-api/conversation/' + encodeURIComponent(convId) + '/interpreter/download?' + qs.toString();
+      try {
+        const res = await fetch(endpoint, {credentials: 'include', headers});
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          const url = data?.download_url || data?.url || '';
+          if (url) return url;
+          debugLog?.push('interpreter-ok-no-url:' + sp);
+        } else {
+          debugLog?.push('interpreter-' + res.status + ':' + sp);
+        }
+      } catch (e) {
+        debugLog?.push('interpreter-err:' + (e?.message || 'fail'));
+      }
+    }
+    return '';
+  }
+
+  async function resolveChatGptFileIdUrl(fileId, convId, token = '', debugLog = null) {
+    if (host !== 'chatgpt.com' || !fileId) return '';
+    const cleanId = String(fileId).replace(/^(?:file-service|sediment):\/\//i, '').trim();
+    if (!cleanId) return '';
+    const authToken = token || await getChatGptAuthToken();
+    const headers = authToken ? {Authorization: 'Bearer ' + authToken} : {};
+    const endpoints = [
+      '/backend-api/files/download/' + encodeURIComponent(cleanId) + (convId ? ('?conversation_id=' + encodeURIComponent(convId) + '&inline=false') : '?inline=false'),
+      '/backend-api/files/' + encodeURIComponent(cleanId) + '/download'
+    ];
+    for (const ep of endpoints) {
+      try {
+        const res = await fetch(ep, {credentials: 'include', headers});
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          const url = data?.download_url || data?.url || '';
+          if (url) return url;
+        } else {
+          debugLog?.push('file-dl-' + res.status + ':' + cleanId.slice(0, 16));
+        }
+      } catch {}
+    }
+    return '/backend-api/estuary/content?id=' + encodeURIComponent(cleanId);
+  }
+
+  async function discoverChatGptTurnDeliverables(jobId, wantedNames, debugLog = null) {
+    if (host !== 'chatgpt.com') return {entries: [], token: '', convId: ''};
+    const convMatch = (location.pathname || '').match(/\/c\/([^/?#]+)/);
+    const convId = convMatch ? convMatch[1] : '';
+    if (!convId) {
+      debugLog?.push('conv:no-id');
+      return {entries: [], token: '', convId: ''};
+    }
+    const token = await getChatGptAuthToken();
+    const headers = token ? {Authorization: 'Bearer ' + token} : {};
+    let conv = null;
+    try {
+      const res = await fetch('/backend-api/conversation/' + encodeURIComponent(convId), {
+        credentials: 'include',
+        headers
+      });
+      if (!res.ok) {
+        debugLog?.push('conv-api-' + res.status);
+        return {entries: [], token, convId};
+      }
+      conv = await res.json().catch(() => null);
+    } catch (e) {
+      debugLog?.push('conv-api-err:' + (e?.message || 'fail'));
+      return {entries: [], token, convId};
+    }
+    const mapping = conv?.mapping;
+    if (!mapping || typeof mapping !== 'object') return {entries: [], token, convId};
+
+    // 找到本回合（含 jobId）的使用者節點，再往其所有後代（assistant / tool / code interpreter）尋找真實檔案指標
+    let userNodeId = '';
+    const allNodes = Object.values(mapping);
+    if (jobId) {
+      for (const n of allNodes) {
+        const msg = n?.message;
+        if (msg?.author?.role === 'user') {
+          const joined = JSON.stringify(msg.content || '');
+          if (joined.includes(jobId)) { userNodeId = n.id; break; }
+        }
+      }
+    }
+    if (!userNodeId) {
+      // 備援：取最後一則 user 訊息
+      const userNodes = allNodes
+        .filter(n => n?.message?.author?.role === 'user')
+        .sort((a, b) => (a.message?.create_time || 0) - (b.message?.create_time || 0));
+      userNodeId = userNodes.at(-1)?.id || '';
+    }
+    const turnNodes = [];
+    if (userNodeId && mapping[userNodeId]) {
+      const queue = [...(mapping[userNodeId].children || [])];
+      const visited = new Set([userNodeId]);
+      while (queue.length) {
+        const cid = queue.shift();
+        if (!cid || visited.has(cid)) continue;
+        visited.add(cid);
+        const node = mapping[cid];
+        if (!node) continue;
+        // 遇到下一個使用者提問就停止（不混入後續回合）
+        if (node.message?.author?.role === 'user') continue;
+        turnNodes.push(node);
+        for (const ch of node.children || []) queue.push(ch);
+      }
+    }
+    debugLog?.push('turn-nodes:' + turnNodes.length);
+
+    const entries = [];
+    const seenKey = new Set();
+    const assistantMsgIds = [];
+    const addEntry = e => {
+      const k = (e.kind || '') + '|' + (e.sandboxPath || e.fileId || e.url || '') + '|' + (e.name || '').toLowerCase();
+      if (seenKey.has(k)) return;
+      seenKey.add(k);
+      entries.push(e);
+    };
+
+    const scanObj = (obj, msgId, depth = 0) => {
+      if (!obj || depth > 8) return;
+      if (typeof obj === 'string') {
+        const sbMatches = obj.match(/sandbox:\/[^\s)"'<>\\]+/gi) || [];
+        for (const rawSb of sbMatches) {
+          const sp = rawSb.replace(/^sandbox:/i, '');
+          const seg = sp.split('/').pop() || '';
+          let name = seg;
+          try { name = decodeURIComponent(seg); } catch {}
+          addEntry({kind: 'sandbox', sandboxPath: sp, messageId: msgId, name: sanitizeFilename(name, 'ai-file.txt')});
+        }
+        const mntMatches = obj.match(/\/mnt\/data\/[^\s)"'<>\\,]+/g) || [];
+        for (const sp of mntMatches) {
+          const seg = sp.split('/').pop() || '';
+          let name = seg;
+          try { name = decodeURIComponent(seg); } catch {}
+          if (DELIVERABLE_FILE_EXT_RE.test(name)) {
+            addEntry({kind: 'sandbox', sandboxPath: sp, messageId: msgId, name: sanitizeFilename(name, 'ai-file.txt')});
+          }
+        }
+        return;
+      }
+      if (Array.isArray(obj)) {
+        for (const it of obj) scanObj(it, msgId, depth + 1);
+        return;
+      }
+      if (typeof obj === 'object') {
+        const fid = obj.file_id || obj.asset_pointer || obj.id;
+        const fname = obj.name || obj.filename || obj.file_name || obj.title || '';
+        if (typeof fid === 'string' && /^(?:(?:file-service|sediment):\/\/)?file[-_][a-z0-9_-]{6,}$/i.test(fid)) {
+          const cleanName = sanitizeFilename(fname, '');
+          // 若沒有檔名但確實是 file_id，且不是圖片，仍記錄待對照
+          if (cleanName && DELIVERABLE_FILE_EXT_RE.test(cleanName)) {
+            addEntry({kind: 'file-id', fileId: fid, messageId: msgId, name: cleanName});
+          } else if (!cleanName && wantedNames.length === 1 && !/image/i.test(String(obj.mime_type || obj.content_type || ''))) {
+            addEntry({kind: 'file-id', fileId: fid, messageId: msgId, name: wantedNames[0]});
+          }
+        }
+        if (typeof obj.sandbox_path === 'string' && obj.sandbox_path) {
+          const seg = obj.sandbox_path.split('/').pop() || '';
+          let dec = seg;
+          try { dec = decodeURIComponent(seg); } catch {}
+          addEntry({kind: 'sandbox', sandboxPath: obj.sandbox_path, messageId: msgId, name: sanitizeFilename(fname || dec, 'ai-file.txt')});
+        }
+        if (typeof obj.download_url === 'string' && /^https?:\/\//i.test(obj.download_url)) {
+          addEntry({kind: 'url', url: obj.download_url, messageId: msgId, name: sanitizeFilename(fname, 'ai-file.txt')});
+        }
+        for (const val of Object.values(obj)) {
+          scanObj(val, msgId, depth + 1);
+        }
+      }
+    };
+
+    for (const node of turnNodes) {
+      const msg = node?.message;
+      if (!msg) continue;
+      const msgId = msg.id || node.id || '';
+      if (msg.author?.role === 'assistant') assistantMsgIds.push(msgId);
+      scanObj(msg.content, msgId, 0);
+      scanObj(msg.metadata, msgId, 0);
+    }
+    return {entries, token, convId, assistantMsgIds};
+  }
+
+  async function captureAnswerFiles(targets, jobId = '') {
     const info = collectAnswerFilesFromTargets(targets);
     const captured = [];
+    const debugLog = [];
     const MAX_FILE_BYTES = 6 * 1024 * 1024;
-    for (const item of info.files) {
-      let fetchUrl = item.href;
-      if (item.kind === 'sandbox') {
-        fetchUrl = await resolveChatGptSandboxUrl(item.sandboxPath, item.messageId);
-        if (!fetchUrl) continue;
-      }
-      // 策略 1：直接就是 data: URL
+    const wantedNames = info.files.map(f => f.name).filter(Boolean);
+
+    // ChatGPT：若有檔案卡片或 sandbox 連結，優先向官方 conversation JSON 查詢精準 message_id、sandbox_path 與 file_id
+    let cgDiscovery = null;
+    if (host === 'chatgpt.com' && info.files.some(f => f.kind === 'sandbox' || f.kind === 'chatgpt-chip')) {
+      cgDiscovery = await discoverChatGptTurnDeliverables(jobId, wantedNames, debugLog);
+      debugLog.push('cg-discovered:' + (cgDiscovery.entries?.length || 0));
+    }
+
+    const downloadFromUrl = async (fetchUrl, fallbackName, authToken = '') => {
+      if (!fetchUrl) return null;
       if (/^data:/i.test(fetchUrl)) {
         try {
           const res = await fetch(fetchUrl);
           const blob = await res.blob();
           if (blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
             let textContent = '';
-            if (isTextLikeFileMeta(item.name, blob.type) && blob.size <= 1024 * 1024) {
+            if (isTextLikeFileMeta(fallbackName, blob.type) && blob.size <= 1024 * 1024) {
               try { textContent = (await blob.text()).slice(0, 25000); } catch {}
             }
-            captured.push({
-              name: item.name,
+            return {
+              name: fallbackName,
               type: blob.type || 'application/octet-stream',
               size: blob.size,
               dataUrl: fetchUrl,
               textContent
-            });
+            };
           }
         } catch {}
-        continue;
+        return null;
       }
-      // 策略 2：頁內以含憑證 fetch 下載（適用 blob: 與同源／允許 CORS 的檔案連結）
-      let ok = false;
+      // 策略 2：頁內含憑證 fetch
       try {
-        const res = await fetch(fetchUrl, {credentials: 'include'});
+        const headers = (authToken && fetchUrl.startsWith('/')) ? {Authorization: 'Bearer ' + authToken} : {};
+        const res = await fetch(fetchUrl, {credentials: 'include', headers});
         if (res.ok) {
           const blob = await res.blob();
           if (blob && blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
             const cdName = parseCdFilename(res.headers.get('content-disposition'));
-            const finalName = cdName || item.name;
+            const finalName = cdName || fallbackName;
             const mime = blob.type || res.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream';
-            // 排除誤抓到 HTML 錯誤頁（若目標副檔名不是 html 卻回傳 text/html）
-            if (/^text\/html/i.test(mime) && !/\.html?$/i.test(finalName)) {
-              ok = false;
-            } else {
+            if (!(/^text\/html/i.test(mime) && !/\.html?$/i.test(finalName))) {
               const dataUrl = await blobToDataUrl(blob);
               let textContent = '';
               if (isTextLikeFileMeta(finalName, mime) && blob.size <= 1024 * 1024) {
                 try { textContent = (await blob.text()).slice(0, 25000); } catch {}
               }
               if (dataUrl && dataUrl.startsWith('data:')) {
-                captured.push({
+                return {
                   name: finalName,
                   type: mime,
                   size: blob.size,
                   dataUrl,
                   textContent,
                   sourceUrl: /^https?:\/\//i.test(fetchUrl) ? fetchUrl : ''
-                });
-                ok = true;
+                };
               }
             }
           }
+        } else {
+          debugLog.push('fetch-' + res.status);
         }
-      } catch {}
-      if (ok) continue;
-      // 策略 3：若受 CORS/CSP 限制，交由背景 Service Worker 下載
-      if (/^https?:\/\//i.test(fetchUrl)) {
-        captured.push({
-          name: item.name,
-          sourceUrl: fetchUrl,
+      } catch (e) {
+        debugLog.push('fetch-cors');
+      }
+      // 策略 3：受 CORS 限制時交由背景 Service Worker 下載
+      const absUrl = fetchUrl.startsWith('/') ? (location.origin + fetchUrl) : fetchUrl;
+      if (/^https?:\/\//i.test(absUrl)) {
+        return {
+          name: fallbackName,
+          sourceUrl: absUrl,
           needsWorkerFetch: true
-        });
+        };
+      }
+      return null;
+    };
+
+    const capturedNames = new Set();
+    const pushCaptured = obj => {
+      if (!obj || captured.length >= 4) return;
+      const k = String(obj.name || '').toLowerCase();
+      if (k && capturedNames.has(k)) return;
+      if (k) capturedNames.add(k);
+      captured.push(obj);
+    };
+
+    // 先處理 ChatGPT conversation API 查到的精準檔案指標
+    if (cgDiscovery && cgDiscovery.entries.length) {
+      for (const entry of cgDiscovery.entries) {
+        if (captured.length >= 4) break;
+        let url = '';
+        if (entry.kind === 'url') {
+          url = entry.url;
+        } else if (entry.kind === 'sandbox') {
+          url = await resolveChatGptSandboxUrl(entry.sandboxPath, entry.messageId, cgDiscovery.token, cgDiscovery.convId, debugLog);
+          if (!url && cgDiscovery.assistantMsgIds?.length) {
+            for (const aid of [...cgDiscovery.assistantMsgIds].reverse()) {
+              if (aid === entry.messageId) continue;
+              url = await resolveChatGptSandboxUrl(entry.sandboxPath, aid, cgDiscovery.token, cgDiscovery.convId, debugLog);
+              if (url) break;
+            }
+          }
+        } else if (entry.kind === 'file-id') {
+          url = await resolveChatGptFileIdUrl(entry.fileId, cgDiscovery.convId, cgDiscovery.token, debugLog);
+        }
+        if (url) {
+          const got = await downloadFromUrl(url, entry.name, cgDiscovery.token);
+          if (got) pushCaptured(got);
+        }
       }
     }
-    return {files: captured};
+
+    // 再處理 DOM 掃描到的每個檔案項目（跳過已抓到同名的）
+    for (const item of info.files) {
+      if (captured.length >= 4) break;
+      if (capturedNames.has(item.name.toLowerCase())) continue;
+
+      if (item.kind === 'artifact-text' && item.inlineText) {
+        const mime = /\.md$/i.test(item.name) ? 'text/markdown;charset=utf-8'
+          : /\.json$/i.test(item.name) ? 'application/json;charset=utf-8'
+          : /\.csv$/i.test(item.name) ? 'text/csv;charset=utf-8'
+          : /\.html?$/i.test(item.name) ? 'text/html;charset=utf-8'
+          : 'text/plain;charset=utf-8';
+        const blob = new Blob([item.inlineText], {type: mime});
+        const dataUrl = await blobToDataUrl(blob);
+        pushCaptured({
+          name: item.name,
+          type: mime,
+          size: blob.size,
+          dataUrl,
+          textContent: item.inlineText.slice(0, 25000)
+        });
+        continue;
+      }
+
+      let fetchUrl = item.href;
+      if (item.kind === 'sandbox' || item.kind === 'chatgpt-chip') {
+        const tok = cgDiscovery?.token || '';
+        const cid = cgDiscovery?.convId || '';
+        const tryMsgIds = [item.messageId, ...(cgDiscovery?.assistantMsgIds || []).slice().reverse(), '']
+          .filter((v, i, arr) => arr.indexOf(v) === i);
+        for (const mid of tryMsgIds) {
+          fetchUrl = await resolveChatGptSandboxUrl(item.sandboxPath || ('/mnt/data/' + item.name), mid, tok, cid, debugLog);
+          if (fetchUrl) break;
+        }
+        if (!fetchUrl) continue;
+      }
+      if (!fetchUrl) continue;
+      const got = await downloadFromUrl(fetchUrl, item.name, cgDiscovery?.token || '');
+      if (got) pushCaptured(got);
+    }
+    return {files: captured, debug: debugLog.slice(0, 12)};
   }
 
   function sanitizeExtractedText(raw) {
@@ -2487,7 +2841,7 @@ export async function runPageAction(m) {
     let followingAnswers = listAfter(config.answers, userTurn, m.job);
     if (!followingAnswers.length) followingAnswers = findFallbackAnswersAfter(userTurn, m.job);
     if (!followingAnswers.length) return {files: []};
-    return await captureAnswerFiles(followingAnswers);
+    return await captureAnswerFiles(followingAnswers, m.job);
   }
 
   try {

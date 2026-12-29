@@ -949,11 +949,13 @@ async function fetchFileAsDataUrl(url, fallbackName = 'ai-file.txt') {
 
 async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGeneric = false) {
   let rawList = [];
+  let debug = [];
   try {
     const cap = await message(tabId, {action: 'captureFiles', job: jobId, bound, allowGeneric}, expectedOrigin);
     if (Array.isArray(cap?.files)) rawList = cap.files;
-  } catch {
-    return [];
+    if (Array.isArray(cap?.debug)) debug = cap.debug;
+  } catch (e) {
+    return {files: [], debug: ['capture-err:' + (e?.message || 'fail')]};
   }
   const out = [];
   for (let i = 0; i < rawList.length && out.length < 4; i++) {
@@ -973,9 +975,10 @@ async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGe
     if (item.sourceUrl) {
       const fetched = await fetchFileAsDataUrl(item.sourceUrl, item.name || ('ai-file-' + (out.length + 1) + '.txt'));
       if (fetched) out.push(fetched);
+      else debug.push('worker-fetch-fail:' + (item.name || 'file'));
     }
   }
-  return out;
+  return {files: out, debug};
 }
 
 const SCHEDULE_ALARM_NAME = 'resonance-schedule-wake';
@@ -1205,9 +1208,10 @@ async function handle(m, sender) {
         const capturedImages = imgCount > 0
           ? await resolveCapturedImages(tab.id, m.job, job.bound, expectedOrigin, allowGeneric)
           : [];
-        const capturedFiles = fileCount > 0
+        const fileRes = fileCount > 0
           ? await resolveCapturedFiles(tab.id, m.job, job.bound, expectedOrigin, allowGeneric)
-          : [];
+          : {files: [], debug: []};
+        const capturedFiles = fileRes.files || [];
         const fallbackSummary = capturedFiles.length
           ? ('（已產出 ' + capturedFiles.length + ' 個檔案：' + capturedFiles.map(f => f.name).join('、') + '）')
           : (capturedImages.length ? '（已生成 ' + capturedImages.length + ' 張圖片）' : '');
@@ -1222,7 +1226,13 @@ async function handle(m, sender) {
           state:'complete',
           text:finalText,
           conversationUrl,
-          diagnostic:{...result.diagnostic,stableMs,capturedImages:capturedImages.length,capturedFiles:capturedFiles.length}
+          diagnostic:{
+            ...result.diagnostic,
+            stableMs,
+            capturedImages:capturedImages.length,
+            capturedFiles:capturedFiles.length,
+            ...(fileRes.debug?.length ? {fileCaptureDebug: fileRes.debug} : {})
+          }
         };
         if (capturedImages.length) out.images = capturedImages;
         if (capturedFiles.length) out.files = capturedFiles;
