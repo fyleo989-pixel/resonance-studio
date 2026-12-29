@@ -1307,8 +1307,8 @@ export async function runPageAction(m) {
     return {images: captured};
   }
 
-  const DELIVERABLE_FILE_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf|pdf|docx|doc|xlsx|xls|pptx|ppt|zip|tar|gz|epub|ics|odt|ods|odp)$/i;
-  const TEXT_LIKE_FILE_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf)$/i;
+  const DELIVERABLE_FILE_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|rpy|lua|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf|pdf|docx|doc|xlsx|xls|pptx|ppt|zip|tar|gz|epub|ics|odt|ods|odp)$/i;
+  const TEXT_LIKE_FILE_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|rpy|lua|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf)$/i;
 
   function isTextLikeFileMeta(name, mime) {
     const t = String(mime || '').toLowerCase();
@@ -1377,7 +1377,7 @@ export async function runPageAction(m) {
     return false;
   }
 
-  const EXACT_FILENAME_RE = /^[^/\\:*?"<>|\r\n]{1,115}\.(?:txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf|pdf|docx|doc|xlsx|xls|pptx|ppt|zip|tar|gz|epub|ics|odt|ods|odp)$/i;
+  const EXACT_FILENAME_RE = /^[^/\\:*?"<>|\r\n]{1,115}\.(?:txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|rpy|lua|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf|pdf|docx|doc|xlsx|xls|pptx|ppt|zip|tar|gz|epub|ics|odt|ods|odp)$/i;
 
   function extractChipFilename(rawText) {
     const lines = String(rawText || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -1648,19 +1648,22 @@ export async function runPageAction(m) {
               return {url};
             }
             if (typeof data.file_id === 'string' && data.file_id) {
-              return {fileId: data.file_id};
+              return {fileId: data.file_id, containerId: data.container_id || ''};
             }
             if (/\.json$/i.test(fallbackName) && !('status' in data) && !('detail' in data) && !('error' in data)) {
               const blob = new Blob([rawText], {type: 'application/json;charset=utf-8'});
               const dataUrl = await blobToDataUrl(blob);
-              return {directFile: {name: fallbackName, type: 'application/json;charset=utf-8', size: blob.size, dataUrl, textContent: rawText.slice(0, 25000)}};
+              return {directFile: {name: fallbackName, type: 'application/json;charset=utf-8', size: blob.size, dataUrl, textContent: rawText.slice(0, 40000)}};
             }
             debugLog?.push('interpreter-json:' + rawText.replace(/\s+/g, ' ').slice(0, 140));
+            if (data.error_code === 'ace_pod_expired' || /expired/i.test(String(data.error_code || ''))) {
+              return {expired: true};
+            }
           } else if (rawText.length > 0 && rawText.length <= MAX_FILE_BYTES) {
             const blob = new Blob([rawText], {type: 'text/plain;charset=utf-8'});
             const dataUrl = await blobToDataUrl(blob);
             debugLog?.push('interpreter-text-ok:' + blob.size);
-            return {directFile: {name: fallbackName, type: 'text/plain;charset=utf-8', size: blob.size, dataUrl, textContent: rawText.slice(0, 25000)}};
+            return {directFile: {name: fallbackName, type: 'text/plain;charset=utf-8', size: blob.size, dataUrl, textContent: rawText.slice(0, 40000)}};
           }
         } else {
           debugLog?.push('interpreter-' + res.status + ':' + sp);
@@ -1668,6 +1671,59 @@ export async function runPageAction(m) {
       } catch (e) {
         debugLog?.push('interpreter-err:' + (e?.message || 'fail'));
       }
+    }
+    return null;
+  }
+
+  async function resolveChatGptContainerFile(containerId, fileId, fallbackName, token = '', convId = '', debugLog = null) {
+    if (host !== 'chatgpt.com' || (!containerId && !fileId)) return null;
+    const authToken = token || await getChatGptAuthToken();
+    const headers = authToken ? {Authorization: 'Bearer ' + authToken} : {};
+    const endpoints = [];
+    if (containerId && fileId) {
+      endpoints.push('/backend-api/containers/' + encodeURIComponent(containerId) + '/files/' + encodeURIComponent(fileId) + '/content');
+    }
+    if (fileId) {
+      const cleanId = String(fileId).replace(/^(?:file-service|sediment):\/\//i, '').trim();
+      endpoints.push('/backend-api/estuary/content?id=' + encodeURIComponent(cleanId));
+      endpoints.push('/backend-api/files/download/' + encodeURIComponent(cleanId) + (convId ? ('?conversation_id=' + encodeURIComponent(convId) + '&inline=false') : '?inline=false'));
+    }
+    const MAX_FILE_BYTES = 6 * 1024 * 1024;
+    for (const ep of endpoints) {
+      try {
+        const res = await fetch(ep, {credentials: 'include', headers});
+        if (!res.ok) {
+          debugLog?.push('cntr-' + res.status + ':' + ep.split('?')[0].slice(-24));
+          continue;
+        }
+        const cd = res.headers.get('content-disposition') || '';
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (/attachment|filename/i.test(cd) || !ct.includes('json')) {
+          const blob = await res.blob();
+          if (blob && blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
+            const finalName = parseCdFilename(cd) || fallbackName;
+            const mime = blob.type || ct.split(';')[0]?.trim() || 'application/octet-stream';
+            if (!(/^text\/html/i.test(mime) && !/\.html?$/i.test(finalName))) {
+              const dataUrl = await blobToDataUrl(blob);
+              let textContent = '';
+              if (isTextLikeFileMeta(finalName, mime) && blob.size <= 1024 * 1024) {
+                try { textContent = (await blob.text()).slice(0, 40000); } catch {}
+              }
+              if (dataUrl && dataUrl.startsWith('data:')) {
+                debugLog?.push('cntr-direct-ok:' + blob.size);
+                return {directFile: {name: finalName, type: mime, size: blob.size, dataUrl, textContent}};
+              }
+            }
+          }
+          continue;
+        }
+        const data = await res.json().catch(() => null);
+        const url = findAnyHttpUrlInObj(data);
+        if (url) {
+          debugLog?.push('cntr-url-ok');
+          return {url};
+        }
+      } catch {}
     }
     return null;
   }
@@ -1799,22 +1855,23 @@ export async function runPageAction(m) {
         return;
       }
       if (typeof obj === 'object') {
+        const cid = typeof obj.container_id === 'string' && /^cntr_[a-z0-9_-]{4,}$/i.test(obj.container_id) ? obj.container_id : '';
         const fid = obj.file_id || obj.asset_pointer || obj.id;
         const fname = obj.name || obj.filename || obj.file_name || obj.title || '';
-        if (typeof fid === 'string' && /^(?:(?:file-service|sediment):\/\/)?file[-_][a-z0-9_-]{6,}$/i.test(fid)) {
+        if (typeof fid === 'string' && /^(?:(?:file-service|sediment):\/\/)?(?:c?file)[-_][a-z0-9_-]{6,}$/i.test(fid)) {
           const cleanName = sanitizeFilename(fname, '');
-          // 若沒有檔名但確實是 file_id，且不是圖片，仍記錄待對照
+          const isContainerFile = Boolean(cid || /^cfile[-_]/i.test(fid));
           if (cleanName && DELIVERABLE_FILE_EXT_RE.test(cleanName)) {
-            addEntry({kind: 'file-id', fileId: fid, messageId: msgId, name: cleanName});
+            addEntry({kind: isContainerFile ? 'container-file' : 'file-id', containerId: cid, fileId: fid, messageId: msgId, name: cleanName});
           } else if (!cleanName && wantedNames.length === 1 && !/image/i.test(String(obj.mime_type || obj.content_type || ''))) {
-            addEntry({kind: 'file-id', fileId: fid, messageId: msgId, name: wantedNames[0]});
+            addEntry({kind: isContainerFile ? 'container-file' : 'file-id', containerId: cid, fileId: fid, messageId: msgId, name: wantedNames[0]});
           }
         }
         if (typeof obj.sandbox_path === 'string' && obj.sandbox_path) {
           const seg = obj.sandbox_path.split('/').pop() || '';
           let dec = seg;
           try { dec = decodeURIComponent(seg); } catch {}
-          addEntry({kind: 'sandbox', sandboxPath: obj.sandbox_path, messageId: msgId, name: sanitizeFilename(fname || dec, 'ai-file.txt')});
+          addEntry({kind: 'sandbox', sandboxPath: obj.sandbox_path, containerId: cid, messageId: msgId, name: sanitizeFilename(fname || dec, 'ai-file.txt')});
         }
         if (typeof obj.download_url === 'string' && /^https?:\/\//i.test(obj.download_url)) {
           addEntry({kind: 'url', url: obj.download_url, messageId: msgId, name: sanitizeFilename(fname, 'ai-file.txt')});
@@ -1935,6 +1992,8 @@ export async function runPageAction(m) {
         let resolved = null;
         if (entry.kind === 'url') {
           resolved = {url: entry.url};
+        } else if (entry.kind === 'container-file') {
+          resolved = await resolveChatGptContainerFile(entry.containerId, entry.fileId, entry.name, cgDiscovery.token, cgDiscovery.convId, debugLog);
         } else if (entry.kind === 'sandbox') {
           resolved = await resolveChatGptSandboxResource(entry.sandboxPath, entry.messageId, entry.name, cgDiscovery.token, cgDiscovery.convId, debugLog);
           if (!resolved && cgDiscovery.assistantMsgIds?.length) {
@@ -1948,12 +2007,19 @@ export async function runPageAction(m) {
           const u = await resolveChatGptFileIdUrl(entry.fileId, cgDiscovery.convId, cgDiscovery.token, debugLog);
           if (u) resolved = {url: u};
         }
+        if (resolved?.expired) {
+          // 該沙盒已回報 ace_pod_expired，不再浪費時間重複打 404，直接交由後續點擊攔截備援
+          continue;
+        }
         if (resolved?.directFile) {
           pushCaptured(resolved.directFile);
         } else if (resolved?.fileId) {
-          const u = await resolveChatGptFileIdUrl(resolved.fileId, cgDiscovery.convId, cgDiscovery.token, debugLog);
-          const got = u ? await downloadFromUrl(u, entry.name, cgDiscovery.token) : null;
-          if (got) pushCaptured(got);
+          const cr = await resolveChatGptContainerFile(resolved.containerId || '', resolved.fileId, entry.name, cgDiscovery.token, cgDiscovery.convId, debugLog);
+          if (cr?.directFile) pushCaptured(cr.directFile);
+          else if (cr?.url) {
+            const got = await downloadFromUrl(cr.url, entry.name, cgDiscovery.token);
+            if (got) pushCaptured(got);
+          }
         } else if (resolved?.url) {
           const got = await downloadFromUrl(resolved.url, entry.name, cgDiscovery.token);
           if (got) pushCaptured(got);
@@ -1995,6 +2061,7 @@ export async function runPageAction(m) {
           resolved = await resolveChatGptSandboxResource(item.sandboxPath || ('/mnt/data/' + item.name), mid, item.name, tok, cid, debugLog);
           if (resolved) break;
         }
+        if (resolved?.expired) continue;
         if (resolved?.directFile) {
           pushCaptured(resolved.directFile);
           continue;
@@ -2010,7 +2077,60 @@ export async function runPageAction(m) {
       const got = await downloadFromUrl(fetchUrl, item.name, cgDiscovery?.token || '');
       if (got) pushCaptured(got);
     }
-    return {files: captured, debug: debugLog.slice(0, 12)};
+    const clickableChips = info.files
+      .filter(f => f && f.name && !capturedNames.has(f.name.toLowerCase()))
+      .map(f => ({name: f.name, kind: f.kind}));
+    return {files: captured, clickableChips, debug: debugLog.slice(0, 14)};
+  }
+
+  function clickFileChipForJob(m) {
+    const targetName = String(m.name || '').trim().toLowerCase();
+    if (!targetName) return {clicked: false};
+    const users = list(config.user);
+    let anchor = users.at(-1);
+    if (!anchor || !hasJob(anchor, m.job)) anchor = findUserAnchorByJob(m.job);
+    if (!anchor) return {clicked: false};
+    const userTurn = liftToUserTurn(anchor);
+    let followingAnswers = listAfter(config.answers, userTurn, m.job);
+    if (!followingAnswers.length) followingAnswers = findFallbackAnswersAfter(userTurn, m.job);
+    for (const ans of followingAnswers) {
+      const scope = findAnswerContainer(ans) || ans;
+      const candidates = queryIn(scope, 'a, button, [role="button"], [data-testid*="file" i], span, div')
+        .filter(el => visible(el) && !el.closest?.('pre, code'));
+      for (const el of candidates) {
+        const txt = (el.innerText || el.textContent || el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '').trim();
+        if (!txt || txt.length > 260) continue;
+        const fname = extractChipFilename(txt);
+        if (!fname || fname.toLowerCase() !== targetName) continue;
+        const clickable = el.closest?.('a, button, [role="button"]') || el;
+        try {
+          clickable.click();
+          return {clicked: true, tag: clickable.tagName?.toLowerCase() || ''};
+        } catch {}
+      }
+    }
+    return {clicked: false};
+  }
+
+  async function fetchBlobUrlInPage(m) {
+    const url = String(m.url || '').trim();
+    const fallbackName = sanitizeFilename(m.name || 'ai-file.txt', 'ai-file.txt');
+    if (!/^blob:/i.test(url)) return {file: null};
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return {file: null};
+      const blob = await res.blob();
+      if (!blob || blob.size === 0 || blob.size > 6 * 1024 * 1024) return {file: null};
+      const dataUrl = await blobToDataUrl(blob);
+      const mime = blob.type || 'application/octet-stream';
+      let textContent = '';
+      if (isTextLikeFileMeta(fallbackName, mime) && blob.size <= 1024 * 1024) {
+        try { textContent = (await blob.text()).slice(0, 40000); } catch {}
+      }
+      return {file: {name: fallbackName, type: mime, size: blob.size, dataUrl, textContent}};
+    } catch {
+      return {file: null};
+    }
   }
 
   function sanitizeExtractedText(raw) {
@@ -2986,6 +3106,8 @@ export async function runPageAction(m) {
     else if (m.action === 'poll') result = poll(m);
     else if (m.action === 'captureImages') result = await captureImagesForJob(m);
     else if (m.action === 'captureFiles') result = await captureFilesForJob(m);
+    else if (m.action === 'clickFileChip') result = clickFileChipForJob(m);
+    else if (m.action === 'fetchBlobUrl') result = await fetchBlobUrlInPage(m);
     else if (m.action === 'recover') {
       const latest = list(config.user).at(-1);
       const matched = Boolean((latest && hasJob(latest, m.job)) || findUserAnchorByJob(m.job));

@@ -913,7 +913,7 @@ function isTextLikeFileInWorker(name, mime) {
   if (t.startsWith('text/') || t.includes('json') || t.includes('xml') || t.includes('javascript') || t.includes('yaml') || t.includes('csv')) {
     return true;
   }
-  return /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf)$/i.test(String(name || ''));
+  return /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|rpy|lua|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf)$/i.test(String(name || ''));
 }
 
 async function fetchFileAsDataUrl(url, fallbackName = 'ai-file.txt') {
@@ -937,7 +937,7 @@ async function fetchFileAsDataUrl(url, fallbackName = 'ai-file.txt') {
     const dataUrl = 'data:' + mime + ';base64,' + b64;
     let textContent = '';
     if (isTextLikeFileInWorker(name, mime) && blob.size <= 1024 * 1024) {
-      try { textContent = new TextDecoder('utf-8', {fatal: false}).decode(buf).slice(0, 25000); } catch {}
+      try { textContent = new TextDecoder('utf-8', {fatal: false}).decode(buf).slice(0, 40000); } catch {}
     }
     return {name, type: mime, size: blob.size, dataUrl, textContent, sourceUrl: url};
   } catch {
@@ -947,12 +947,41 @@ async function fetchFileAsDataUrl(url, fallbackName = 'ai-file.txt') {
   }
 }
 
+function waitForInterceptedDownload(triggerFn, timeoutMs = 6500) {
+  if (!chrome.downloads?.onCreated?.addListener) return Promise.resolve(null);
+  return new Promise(resolve => {
+    let done = false;
+    const finish = item => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { chrome.downloads.onCreated.removeListener(onCreated); } catch {}
+      resolve(item || null);
+    };
+    const onCreated = dlItem => {
+      if (!dlItem) return;
+      const url = dlItem.finalUrl || dlItem.url || '';
+      if (!url) return;
+      // 立刻取消落地到使用者的下載資料夾，改由共鳴背景抓取原檔
+      try { chrome.downloads.cancel?.(dlItem.id, () => { try { chrome.downloads.erase?.({id: dlItem.id}); } catch {} }); } catch {}
+      finish({id: dlItem.id, url, filename: dlItem.filename || ''});
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    chrome.downloads.onCreated.addListener(onCreated);
+    Promise.resolve().then(triggerFn).then(res => {
+      if (res && res.clicked === false) finish(null);
+    }).catch(() => finish(null));
+  });
+}
+
 async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGeneric = false) {
   let rawList = [];
+  let clickableChips = [];
   let debug = [];
   try {
     const cap = await message(tabId, {action: 'captureFiles', job: jobId, bound, allowGeneric}, expectedOrigin);
     if (Array.isArray(cap?.files)) rawList = cap.files;
+    if (Array.isArray(cap?.clickableChips)) clickableChips = cap.clickableChips;
     if (Array.isArray(cap?.debug)) debug = cap.debug;
   } catch (e) {
     return {files: [], debug: ['capture-err:' + (e?.message || 'fail')]};
@@ -967,7 +996,7 @@ async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGe
         type: String(item.type || 'application/octet-stream').slice(0, 100),
         size: Number(item.size) || 0,
         dataUrl: item.dataUrl,
-        textContent: typeof item.textContent === 'string' ? item.textContent.slice(0, 25000) : '',
+        textContent: typeof item.textContent === 'string' ? item.textContent.slice(0, 40000) : '',
         sourceUrl: item.sourceUrl || ''
       });
       continue;
@@ -976,6 +1005,41 @@ async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGe
       const fetched = await fetchFileAsDataUrl(item.sourceUrl, item.name || ('ai-file-' + (out.length + 1) + '.txt'));
       if (fetched) out.push(fetched);
       else debug.push('worker-fetch-fail:' + (item.name || 'file'));
+    }
+  }
+
+  // 備援層 2（跨平台通用）：若 API 未能直接取檔，實際點擊頁面上 AI 的檔案卡片按鈕並由 chrome.downloads 攔截真實下載網址！
+  if (clickableChips.length > 0 && out.length < 4 && chrome.downloads?.onCreated?.addListener) {
+    for (const chip of clickableChips) {
+      if (out.length >= 4) break;
+      if (!chip?.name || out.some(x => x.name.toLowerCase() === chip.name.toLowerCase())) continue;
+      const intercepted = await waitForInterceptedDownload(() =>
+        message(tabId, {action: 'clickFileChip', job: jobId, name: chip.name, allowGeneric}, expectedOrigin)
+      , 6500);
+      if (!intercepted?.url) {
+        debug.push('click-dl-none:' + chip.name.slice(0, 32));
+        continue;
+      }
+      const dlName = (intercepted.filename || '').split(/[/\\]/).pop() || chip.name;
+      if (/^blob:/i.test(intercepted.url)) {
+        try {
+          const blobRes = await message(tabId, {action: 'fetchBlobUrl', url: intercepted.url, name: dlName, allowGeneric}, expectedOrigin);
+          if (blobRes?.file?.dataUrl) {
+            out.push(blobRes.file);
+            debug.push('click-blob-ok:' + dlName.slice(0, 32));
+            continue;
+          }
+        } catch {}
+        debug.push('click-blob-fail:' + dlName.slice(0, 32));
+      } else if (/^https?:\/\//i.test(intercepted.url)) {
+        const fetched = await fetchFileAsDataUrl(intercepted.url, dlName);
+        if (fetched) {
+          out.push(fetched);
+          debug.push('click-url-ok:' + dlName.slice(0, 32));
+        } else {
+          debug.push('click-url-fail:' + dlName.slice(0, 32));
+        }
+      }
     }
   }
   return {files: out, debug};

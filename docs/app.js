@@ -263,7 +263,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.11.2', steps: localDiagnostics, connector: result.entries
+      website: '0.11.3', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -727,10 +727,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.11.2') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.11.2 完成 ChatGPT 檔案內容直抓）';
+    if (connection && compareVersion(connectorVersion, '0.11.3') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.11.3 支援容器檔與點擊下載自動攔截）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.11.2';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.11.3';
     }
     if (connection) {
       refreshTabs(true);
@@ -2653,11 +2653,11 @@ function formatClockTime(ts) {
 
 function buildFileFallbackText(files) {
   if (!Array.isArray(files) || !files.length) return '';
-  let remaining = 28000;
+  let remaining = 38000;
   const blocks = [];
   for (const f of files) {
     if (!f?.textContent || remaining <= 200) continue;
-    const take = Math.min(18000, remaining);
+    const take = Math.min(24000, remaining);
     const excerpt = f.textContent.slice(0, take);
     remaining -= excerpt.length;
     const stamp = formatClockTime(f.attachedAt || f.lastModified);
@@ -2929,11 +2929,11 @@ function promptFor(run, ai, round, options = {}) {
     relayFileNote = '\n\n【AI 產出檔案接力】本次隨訊附上由 ' + makers +
       ' 剛產出的 ' + relayAiFiles.length + ' 個檔案（' + namesStr + '），請直接檢視檔案內容並延續處理或提出修正建議。';
     if (includeFileText) {
-      let rem = 6000;
+      let rem = 36000;
       const excerpts = [];
       for (const rf of relayAiFiles) {
         if (!rf.textContent || rem <= 200) continue;
-        const take = Math.min(3500, rem);
+        const take = Math.min(24000, rem);
         const part = rf.textContent.slice(0, take);
         rem -= part.length;
         excerpts.push('《' + rf.name + '》\n' + part + (rf.textContent.length > take ? '\n…（內容已截斷）' : ''));
@@ -3209,7 +3209,7 @@ function collect(text, source, conversationUrl = '', rawImages = [], rawFiles = 
       lastModified: Number(f.lastModified) || Date.now(),
       attachedAt: Date.now(),
       dataUrl,
-      textContent: typeof f.textContent === 'string' ? f.textContent.slice(0, 25000) : '',
+      textContent: typeof f.textContent === 'string' ? f.textContent.slice(0, 40000) : '',
       sourceUrl: f.sourceUrl || '',
       fromAi: turn.ai
     });
@@ -3458,8 +3458,14 @@ async function processRun() {
           const badges = [];
           if (returnedImages.length) badges.push(returnedImages.length + ' 張圖');
           if (returnedFiles.length) badges.push(returnedFiles.length + ' 個檔案');
-          const srcLabel = badges.length ? ('自動讀回 · 含 ' + badges.join('、')) : '自動讀回';
+          const debugList = Array.isArray(result.diagnostic?.fileCaptureDebug) ? result.diagnostic.fileCaptureDebug : [];
+          const podExpired = !returnedFiles.length && debugList.some(d => /ace_pod_expired/i.test(String(d)));
+          if (podExpired) badges.push('⚠ 檔案沙盒已過期未能抓回');
+          const srcLabel = badges.length ? ('自動讀回 · ' + badges.join('、')) : '自動讀回';
           collect(result.text || '', srcLabel, result.conversationUrl || '', returnedImages, returnedFiles);
+          if (podExpired) {
+            status('⚠ ' + turn.ai + ' 沙盒已過期（ace_pod_expired）無法下載檔案，建議讓它開新對話產檔或用 <<<FILE:檔名>>> 純文字輸出');
+          }
           break;
         }
         if (result.reason) status(turn.ai + ' · ' + ({
