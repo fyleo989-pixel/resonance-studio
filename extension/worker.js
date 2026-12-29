@@ -910,14 +910,113 @@ function parseCdFilenameInWorker(cdHeader) {
 
 function isTextLikeFileInWorker(name, mime) {
   const t = String(mime || '').toLowerCase();
+  if (/^(?:image|audio|video)\//i.test(t) && !t.includes('svg')) return false;
+  if (/application\/(?:pdf|zip|gzip|x-tar|vnd\.)/i.test(t)) return false;
   if (t.startsWith('text/') || t.includes('json') || t.includes('xml') || t.includes('javascript') || t.includes('yaml') || t.includes('csv')) {
     return true;
   }
   return /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|rpy|lua|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf)$/i.test(String(name || ''));
 }
 
-async function fetchFileAsDataUrl(url, fallbackName = 'ai-file.txt') {
+const STRICT_TEXT_EXT_WORKER_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|rpy|lua|sql|sh|bat|ps1|ini|toml|log|srt|rtf)$/i;
+
+function safeUrlSummary(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  if (!u) return '';
+  if (/^blob:/i.test(u)) return 'blob:' + u.slice(5, 42);
+  try {
+    const parsed = new URL(u);
+    return parsed.origin + parsed.pathname.slice(0, 70);
+  } catch {
+    return u.split(/[?#]/)[0].slice(0, 80);
+  }
+}
+
+function sniffMagicMimeWorker(bytes) {
+  if (!bytes || bytes.length < 4) return '';
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
+  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return 'application/pdf';
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05)) return 'application/zip';
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) return 'application/gzip';
+  return '';
+}
+
+function bytesHexHeadWorker(bytes, len = 8) {
+  if (!bytes || !bytes.length) return '';
+  let hex = '';
+  const n = Math.min(len, bytes.length);
+  for (let i = 0; i < n; i++) hex += bytes[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+function normalizedTextMimeWorker(name, rawMime) {
+  const t = String(rawMime || '').toLowerCase();
+  if (t.startsWith('text/') || t.includes('json') || t.includes('xml') || t.includes('javascript') || t.includes('csv')) {
+    return rawMime;
+  }
+  if (/\.md$/i.test(name)) return 'text/markdown;charset=utf-8';
+  if (/\.json$/i.test(name)) return 'application/json;charset=utf-8';
+  if (/\.csv$/i.test(name)) return 'text/csv;charset=utf-8';
+  if (/\.html?$/i.test(name)) return 'text/html;charset=utf-8';
+  return 'text/plain;charset=utf-8';
+}
+
+function validateFileBytesInWorker(name, rawMime, bytes) {
+  if (!bytes || bytes.length === 0) return {ok: false, reason: 'empty'};
+  const sniffed = sniffMagicMimeWorker(bytes);
+  const headHex = bytesHexHeadWorker(bytes, 8);
+  const mime = String(rawMime || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+  const wantsText = STRICT_TEXT_EXT_WORKER_RE.test(String(name || '').trim());
+  if (/^text\/html/i.test(mime) && !/\.html?$/i.test(name || '')) {
+    return {ok: false, reason: 'html-not-file:sz=' + bytes.length + ':hex=' + headHex};
+  }
+  if (wantsText) {
+    if ((/^image\/|^audio\/|^video\//i.test(mime) && !mime.includes('svg')) ||
+        (sniffed && (/^image\//.test(sniffed) || sniffed === 'application/pdf' || sniffed === 'application/zip' || sniffed === 'application/gzip'))) {
+      return {ok: false, reason: 'mime-mismatch:' + (sniffed || mime) + ':sz=' + bytes.length + ':hex=' + headHex};
+    }
+    const sampleLen = Math.min(2048, bytes.length);
+    const hasUtf16Bom = sampleLen >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff));
+    if (!hasUtf16Bom) {
+      for (let i = 0; i < sampleLen; i++) {
+        if (bytes[i] === 0x00) {
+          return {ok: false, reason: 'binary-nul-in-text:sz=' + bytes.length + ':hex=' + headHex};
+        }
+      }
+    }
+    return {ok: true, mime: normalizedTextMimeWorker(name, mime), headHex, isText: true};
+  }
+  if (/\.pdf$/i.test(name || '') && /^image\//i.test(sniffed || mime)) {
+    return {ok: false, reason: 'pdf-got-image:' + (sniffed || mime)};
+  }
+  return {ok: true, mime: sniffed || mime || 'application/octet-stream', headHex, isText: isTextLikeFileInWorker(name, sniffed || mime)};
+}
+
+function validateDataUrlInWorker(name, rawMime, dataUrl) {
+  const s = String(dataUrl || '');
+  const comma = s.indexOf(',');
+  if (comma < 0) return {ok: false, reason: 'bad-dataurl'};
+  const headerMime = (s.slice(0, comma).match(/^data:([^;,]+)/i)?.[1] || rawMime || '').trim();
+  const sampleB64 = s.slice(comma + 1, comma + 1 + 2736).replace(/\s+/g, '');
+  const padded = sampleB64.slice(0, sampleB64.length - (sampleB64.length % 4));
+  try {
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return validateFileBytesInWorker(name, headerMime, bytes);
+  } catch {
+    return {ok: false, reason: 'b64-decode-fail'};
+  }
+}
+
+async function fetchFileAsDataUrl(url, fallbackName = 'ai-file.txt', debugLog = null) {
   if (!/^https?:\/\//i.test(url || '')) return null;
+  const safeUrl = safeUrlSummary(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25000);
   try {
@@ -925,30 +1024,45 @@ async function fetchFileAsDataUrl(url, fallbackName = 'ai-file.txt') {
     if (!res || !res.ok) {
       res = await fetch(url, {signal: controller.signal}).catch(() => null);
     }
-    if (!res || !res.ok) return null;
+    if (!res || !res.ok) {
+      debugLog?.push('worker-http-' + (res?.status || 'err') + ':' + safeUrl);
+      return null;
+    }
     const blob = await res.blob();
-    if (!blob || blob.size === 0 || blob.size > 6 * 1024 * 1024) return null;
+    if (!blob || blob.size === 0 || blob.size > 6 * 1024 * 1024) {
+      debugLog?.push('worker-size-bad:' + (blob?.size || 0) + ':' + safeUrl);
+      return null;
+    }
     const cdName = parseCdFilenameInWorker(res.headers.get('content-disposition'));
     const name = cdName || fallbackName;
-    const mime = blob.type || res.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream';
-    if (/^text\/html/i.test(mime) && !/\.html?$/i.test(name)) return null;
+    const rawMime = blob.type || res.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream';
     const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const check = validateFileBytesInWorker(name, rawMime, bytes);
+    if (!check.ok) {
+      debugLog?.push('reject-file:' + check.reason + ':' + safeUrl);
+      return null;
+    }
+    const finalMime = check.mime;
     const b64 = await arrayBufferToBase64(buf);
-    const dataUrl = 'data:' + mime + ';base64,' + b64;
+    const dataUrl = 'data:' + finalMime + ';base64,' + b64;
     let textContent = '';
-    if (isTextLikeFileInWorker(name, mime) && blob.size <= 1024 * 1024) {
+    if (check.isText && blob.size <= 1024 * 1024) {
       try { textContent = new TextDecoder('utf-8', {fatal: false}).decode(buf).slice(0, 40000); } catch {}
     }
-    return {name, type: mime, size: blob.size, dataUrl, textContent, sourceUrl: url};
-  } catch {
+    debugLog?.push('file-ok:sz=' + blob.size + ':' + finalMime.split(';')[0] + ':hex=' + check.headHex + ':' + safeUrl);
+    return {name, type: finalMime, size: blob.size, dataUrl, textContent, sourceUrl: url};
+  } catch (e) {
+    debugLog?.push('worker-fetch-exc:' + (e?.message || 'fail').slice(0, 40));
     return null;
   } finally {
     clearTimeout(timer);
   }
 }
 
-function waitForInterceptedDownload(triggerFn, timeoutMs = 6500) {
+function waitForInterceptedDownload(triggerFn, expectedName = '', debugLog = null, timeoutMs = 6500) {
   if (!chrome.downloads?.onCreated?.addListener) return Promise.resolve(null);
+  const wantsText = STRICT_TEXT_EXT_WORKER_RE.test(String(expectedName || '').trim());
   return new Promise(resolve => {
     let done = false;
     const finish = item => {
@@ -962,14 +1076,30 @@ function waitForInterceptedDownload(triggerFn, timeoutMs = 6500) {
       if (!dlItem) return;
       const url = dlItem.finalUrl || dlItem.url || '';
       if (!url) return;
-      // 立刻取消落地到使用者的下載資料夾，改由共鳴背景抓取原檔
+      const dlMime = String(dlItem.mime || '').toLowerCase();
+      const dlFile = String(dlItem.filename || '').split(/[/\\]/).pop() || '';
+      const safeUrl = safeUrlSummary(url);
+      // 立刻取消落地到使用者的下載資料夾，改由共鳴背景抓取並校驗原檔
       try { chrome.downloads.cancel?.(dlItem.id, () => { try { chrome.downloads.erase?.({id: dlItem.id}); } catch {} }); } catch {}
-      finish({id: dlItem.id, url, filename: dlItem.filename || ''});
+      // 若目標是純文字檔但攔截到的明確是圖片下載，記下診斷並繼續等待真正文字檔，絕不錯置！
+      if (wantsText && (/^image\//i.test(dlMime) || /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(dlFile))) {
+        debugLog?.push('skip-dl-img:' + (dlMime || dlFile) + ':' + safeUrl);
+        return;
+      }
+      debugLog?.push('dl-caught:' + (dlMime || 'no-mime') + ':' + (dlFile || 'no-name').slice(0, 28) + ':' + safeUrl);
+      finish({id: dlItem.id, url, filename: dlItem.filename || '', mime: dlMime, safeUrl});
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
     chrome.downloads.onCreated.addListener(onCreated);
     Promise.resolve().then(triggerFn).then(res => {
-      if (res && res.clicked === false) finish(null);
+      if (res) {
+        if (res.clicked) {
+          debugLog?.push('click-hit:' + (res.tag || '') + ':' + String(res.textPreview || '').slice(0, 32));
+        } else {
+          debugLog?.push('click-miss:' + (res.reason || 'not-found'));
+          finish(null);
+        }
+      }
     }).catch(() => finish(null));
   });
 }
@@ -990,21 +1120,27 @@ async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGe
   for (let i = 0; i < rawList.length && out.length < 4; i++) {
     const item = rawList[i];
     if (!item) continue;
+    const itemName = String(item.name || ('ai-file-' + (out.length + 1) + '.txt')).slice(0, 110);
     if (item.dataUrl && /^data:[^;]*;base64,/i.test(item.dataUrl) && item.dataUrl.length <= 9 * 1024 * 1024) {
+      const chk = validateDataUrlInWorker(itemName, item.type, item.dataUrl);
+      if (!chk.ok) {
+        debug.push('reject-file:page-' + chk.reason + ':' + itemName.slice(0, 28));
+        continue;
+      }
       out.push({
-        name: String(item.name || ('ai-file-' + (out.length + 1) + '.txt')).slice(0, 110),
-        type: String(item.type || 'application/octet-stream').slice(0, 100),
+        name: itemName,
+        type: String(chk.mime || item.type || 'application/octet-stream').slice(0, 100),
         size: Number(item.size) || 0,
         dataUrl: item.dataUrl,
-        textContent: typeof item.textContent === 'string' ? item.textContent.slice(0, 40000) : '',
+        textContent: chk.isText && typeof item.textContent === 'string' ? item.textContent.slice(0, 40000) : '',
         sourceUrl: item.sourceUrl || ''
       });
       continue;
     }
     if (item.sourceUrl) {
-      const fetched = await fetchFileAsDataUrl(item.sourceUrl, item.name || ('ai-file-' + (out.length + 1) + '.txt'));
+      const fetched = await fetchFileAsDataUrl(item.sourceUrl, itemName, debug);
       if (fetched) out.push(fetched);
-      else debug.push('worker-fetch-fail:' + (item.name || 'file'));
+      else debug.push('worker-fetch-fail:' + itemName.slice(0, 28));
     }
   }
 
@@ -1015,7 +1151,7 @@ async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGe
       if (!chip?.name || out.some(x => x.name.toLowerCase() === chip.name.toLowerCase())) continue;
       const intercepted = await waitForInterceptedDownload(() =>
         message(tabId, {action: 'clickFileChip', job: jobId, name: chip.name, allowGeneric}, expectedOrigin)
-      , 6500);
+      , chip.name, debug, 6500);
       if (!intercepted?.url) {
         debug.push('click-dl-none:' + chip.name.slice(0, 32));
         continue;
@@ -1025,14 +1161,26 @@ async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGe
         try {
           const blobRes = await message(tabId, {action: 'fetchBlobUrl', url: intercepted.url, name: dlName, allowGeneric}, expectedOrigin);
           if (blobRes?.file?.dataUrl) {
-            out.push(blobRes.file);
+            const chk = validateDataUrlInWorker(blobRes.file.name || dlName, blobRes.file.type, blobRes.file.dataUrl);
+            if (!chk.ok) {
+              debug.push('reject-file:blob-' + chk.reason + ':' + dlName.slice(0, 28));
+              continue;
+            }
+            out.push({
+              ...blobRes.file,
+              type: chk.mime || blobRes.file.type,
+              textContent: chk.isText ? (blobRes.file.textContent || '') : ''
+            });
             debug.push('click-blob-ok:' + dlName.slice(0, 32));
+            continue;
+          } else if (blobRes?.reason) {
+            debug.push('reject-file:blob-' + blobRes.reason);
             continue;
           }
         } catch {}
         debug.push('click-blob-fail:' + dlName.slice(0, 32));
       } else if (/^https?:\/\//i.test(intercepted.url)) {
-        const fetched = await fetchFileAsDataUrl(intercepted.url, dlName);
+        const fetched = await fetchFileAsDataUrl(intercepted.url, dlName, debug);
         if (fetched) {
           out.push(fetched);
           debug.push('click-url-ok:' + dlName.slice(0, 32));
@@ -1042,7 +1190,7 @@ async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGe
       }
     }
   }
-  return {files: out, debug};
+  return {files: out, debug: debug.slice(0, 24)};
 }
 
 const SCHEDULE_ALARM_NAME = 'resonance-schedule-wake';
@@ -1241,7 +1389,7 @@ async function handle(m, sender) {
       const fileCount = Number(result.fileCount) || 0;
       const isPromptEcho = Boolean(
         imgCount === 0 && fileCount === 0 && (
-          /^(?:【常駐參考網址：|【MCP\s*(?:資源|工具結果)：|討論紀錄：\s*(?:尚無其他意見)?$|尚無其他意見$)/.test((result.text || '').trim()) ||
+          /^(?:【常駐參考網址：|【MCP\s*(?:資源|工具結果)：|【AI\s*產出純文字檔附錄：|討論紀錄：\s*(?:尚無其他意見)?$|尚無其他意見$)/.test((result.text || '').trim()) ||
           (job.promptNorm && normCandidate.length >= 6 && job.promptNorm.includes(normCandidate)) ||
           (plainPrompt && plainCandidate.length >= 6 && plainPrompt.includes(plainCandidate))
         )

@@ -263,7 +263,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.11.3', steps: localDiagnostics, connector: result.entries
+      website: '0.11.4', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -2928,15 +2928,26 @@ function promptFor(run, ai, round, options = {}) {
     const namesStr = relayAiFiles.map(f => f.name).join('、');
     relayFileNote = '\n\n【AI 產出檔案接力】本次隨訊附上由 ' + makers +
       ' 剛產出的 ' + relayAiFiles.length + ' 個檔案（' + namesStr + '），請直接檢視檔案內容並延續處理或提出修正建議。';
-    if (includeFileText) {
-      let rem = 36000;
+    // 純文字雙重保障：凡通過校驗的 AI 產出純文字檔（.txt / .md / .rpy 等），除了傳送實體附件外，
+    // 一併附上完整未截斷的純文字附錄（單檔上限 24,000 字），避免跨平台附件介面變動造成讀不到全文
+    const inlineTextFiles = relayAiFiles.filter(rf =>
+      rf && typeof rf.textContent === 'string' && rf.textContent.trim() &&
+      !rf.textContent.includes('\u0000') &&
+      (includeFileText || isTextLikeFile(rf))
+    );
+    if (inlineTextFiles.length) {
+      let rem = 32000;
       const excerpts = [];
-      for (const rf of relayAiFiles) {
-        if (!rf.textContent || rem <= 200) continue;
+      for (const rf of inlineTextFiles) {
+        if (rem <= 200) continue;
         const take = Math.min(24000, rem);
         const part = rf.textContent.slice(0, take);
         rem -= part.length;
-        excerpts.push('《' + rf.name + '》\n' + part + (rf.textContent.length > take ? '\n…（內容已截斷）' : ''));
+        const sizeNote = rf.size ? (' · ' + formatBytes(rf.size)) : '';
+        excerpts.push(
+          '【AI 產出純文字檔附錄：' + rf.name + sizeNote + '】\n' +
+          part + (rf.textContent.length > take ? '\n…（內容已截斷以控管長度）' : '')
+        );
       }
       if (excerpts.length) relayFileNote += '\n\n' + excerpts.join('\n\n');
     }
@@ -3410,7 +3421,9 @@ async function processRun() {
         }
         if (uploadableFiles.length) {
           sendPayload.files = uploadableFiles.map(({name, type, lastModified, dataUrl}) => ({name, type, lastModified, dataUrl}));
-          const fallbackText = buildFileFallbackText(uploadableFiles);
+          // 已於 promptFor 內附錄展開的 AI 純文字檔不重複再放進 fileFallbackText
+          const needFallbackFiles = uploadableFiles.filter(f => !(f.fromAi && f.fromAi !== '你' && f.textContent && isTextLikeFile(f)));
+          const fallbackText = buildFileFallbackText(needFallbackFiles);
           if (fallbackText) sendPayload.fileFallbackText = fallbackText;
         }
         if (uploadableFiles.length || (sendPayload.images?.length)) {
@@ -3460,10 +3473,14 @@ async function processRun() {
           if (returnedFiles.length) badges.push(returnedFiles.length + ' 個檔案');
           const debugList = Array.isArray(result.diagnostic?.fileCaptureDebug) ? result.diagnostic.fileCaptureDebug : [];
           const podExpired = !returnedFiles.length && debugList.some(d => /ace_pod_expired/i.test(String(d)));
-          if (podExpired) badges.push('⚠ 檔案沙盒已過期未能抓回');
+          const mimeMismatch = !returnedFiles.length && debugList.some(d => /reject-file:|skip-dl-img:/i.test(String(d)));
+          if (mimeMismatch) badges.push('⚠ 已攔截類型不符的錯誤檔案');
+          else if (podExpired) badges.push('⚠ 檔案沙盒已過期未能抓回');
           const srcLabel = badges.length ? ('自動讀回 · ' + badges.join('、')) : '自動讀回';
           collect(result.text || '', srcLabel, result.conversationUrl || '', returnedImages, returnedFiles);
-          if (podExpired) {
+          if (mimeMismatch) {
+            status('⚠ 偵測到 ' + turn.ai + ' 下載內容與副檔名不符（例如圖片冒充文字檔），已自動攔截避免誤傳；可查看連線診斷細節');
+          } else if (podExpired) {
             status('⚠ ' + turn.ai + ' 沙盒已過期（ace_pod_expired）無法下載檔案，建議讓它開新對話產檔或用 <<<FILE:檔名>>> 純文字輸出');
           }
           break;

@@ -1020,7 +1020,8 @@ export async function runPageAction(m) {
         t.includes('【常駐參考網址：') ||
         t.includes('【最新附加檔案正文：') ||
         t.includes('【AI 生成圖片接力】') ||
-        t.includes('【AI 產出檔案接力】')) {
+        t.includes('【AI 產出檔案接力】') ||
+        t.includes('【AI 產出純文字檔附錄：')) {
       return true;
     }
     // 終極防呆：若候選文字（含移除自動連結 [url](url) 與 Markdown 符號後）完全屬於本回合提示詞子字串，
@@ -1309,13 +1310,83 @@ export async function runPageAction(m) {
 
   const DELIVERABLE_FILE_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|rpy|lua|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf|pdf|docx|doc|xlsx|xls|pptx|ppt|zip|tar|gz|epub|ics|odt|ods|odp)$/i;
   const TEXT_LIKE_FILE_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|rpy|lua|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf)$/i;
+  const STRICT_TEXT_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|rpy|lua|sql|sh|bat|ps1|ini|toml|log|srt|rtf)$/i;
 
   function isTextLikeFileMeta(name, mime) {
     const t = String(mime || '').toLowerCase();
+    // 若明確標示為圖片、影音或壓縮／PDF 二進位檔，絕不可因檔名是 .txt 就誤判為文字檔
+    if (/^(?:image|audio|video)\//i.test(t) && !t.includes('svg')) return false;
+    if (/application\/(?:pdf|zip|gzip|x-tar|octet-stream-binary|vnd\.)/i.test(t)) return false;
     if (t.startsWith('text/') || t.includes('json') || t.includes('xml') || t.includes('javascript') || t.includes('yaml') || t.includes('csv')) {
       return true;
     }
     return TEXT_LIKE_FILE_EXT_RE.test(String(name || '').trim());
+  }
+
+  function sniffMagicMimeInPage(bytes) {
+    if (!bytes || bytes.length < 4) return '';
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+    if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+        bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
+    if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
+    if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return 'application/pdf';
+    if (bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05)) return 'application/zip';
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) return 'application/gzip';
+    return '';
+  }
+
+  function bytesHexHeadInPage(bytes, len = 8) {
+    if (!bytes || !bytes.length) return '';
+    let hex = '';
+    const n = Math.min(len, bytes.length);
+    for (let i = 0; i < n; i++) hex += bytes[i].toString(16).padStart(2, '0');
+    return hex;
+  }
+
+  function normalizedTextMimeInPage(name, rawMime) {
+    const t = String(rawMime || '').toLowerCase();
+    if (t.startsWith('text/') || t.includes('json') || t.includes('xml') || t.includes('javascript') || t.includes('csv')) {
+      return rawMime;
+    }
+    if (/\.md$/i.test(name)) return 'text/markdown;charset=utf-8';
+    if (/\.json$/i.test(name)) return 'application/json;charset=utf-8';
+    if (/\.csv$/i.test(name)) return 'text/csv;charset=utf-8';
+    if (/\.html?$/i.test(name)) return 'text/html;charset=utf-8';
+    return 'text/plain;charset=utf-8';
+  }
+
+  async function validateFileBlobInPage(name, rawMime, blob) {
+    if (!blob || blob.size <= 0) return {ok: false, reason: 'empty'};
+    const headBuf = await blob.slice(0, 2048).arrayBuffer();
+    const bytes = new Uint8Array(headBuf);
+    const sniffed = sniffMagicMimeInPage(bytes);
+    const headHex = bytesHexHeadInPage(bytes, 8);
+    const mime = String(rawMime || blob.type || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+    const wantsText = STRICT_TEXT_EXT_RE.test(String(name || '').trim());
+    if (/^text\/html/i.test(mime) && !/\.html?$/i.test(name || '')) {
+      return {ok: false, reason: 'html-not-file:sz=' + blob.size + ':hex=' + headHex};
+    }
+    if (wantsText) {
+      if ((/^image\/|^audio\/|^video\//i.test(mime) && !mime.includes('svg')) ||
+          (sniffed && (/^image\//.test(sniffed) || sniffed === 'application/pdf' || sniffed === 'application/zip' || sniffed === 'application/gzip'))) {
+        return {ok: false, reason: 'mime-mismatch:' + (sniffed || mime) + ':sz=' + blob.size + ':hex=' + headHex};
+      }
+      const hasUtf16Bom = bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff));
+      if (!hasUtf16Bom) {
+        for (let i = 0; i < bytes.length; i++) {
+          if (bytes[i] === 0x00) {
+            return {ok: false, reason: 'binary-nul-in-text:sz=' + blob.size + ':hex=' + headHex};
+          }
+        }
+      }
+      return {ok: true, mime: normalizedTextMimeInPage(name, mime), headHex, isText: true};
+    }
+    if (/\.pdf$/i.test(name || '') && /^image\//i.test(sniffed || mime)) {
+      return {ok: false, reason: 'pdf-got-image:' + (sniffed || mime)};
+    }
+    return {ok: true, mime: sniffed || mime || 'application/octet-stream', headHex, isText: isTextLikeFileMeta(name, sniffed || mime)};
   }
 
   function sanitizeFilename(raw, fallback = 'ai-file.txt') {
@@ -1437,6 +1508,18 @@ export async function runPageAction(m) {
       if (found.length >= 4) break;
     }
 
+    const hasLargeImageInside = node => {
+      if (!node) return false;
+      const imgs = queryIn(node, 'img');
+      for (const img of imgs) {
+        const rect = img.getBoundingClientRect?.() || {width: 0, height: 0};
+        if ((rect.width || 0) >= 64 || (rect.height || 0) >= 64 || (img.naturalWidth || 0) >= 120 || (img.naturalHeight || 0) >= 120) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     // 階段 2：掃描 ChatGPT / Claude / Gemini 的檔案下載卡片按鈕（如 ChatGPT 新版以 <button> 或 <a> 無 href 呈現檔名卡片）
     if (found.length < 4) {
       const chipSelector = host === 'chatgpt.com'
@@ -1445,10 +1528,24 @@ export async function runPageAction(m) {
       for (const sc of scopes) {
         const chips = queryIn(sc, chipSelector).filter(el => visible(el) && !el.closest?.('pre, code'));
         for (const chip of chips) {
+          if (hasLargeImageInside(chip)) continue;
           const rawText = (chip.innerText || chip.textContent || chip.getAttribute?.('aria-label') || chip.getAttribute?.('title') || '').trim();
           if (!rawText || rawText.length > 220) continue;
           const fname = extractChipFilename(rawText);
           if (!fname || seenNames.has(fname.toLowerCase())) continue;
+          // 非 ChatGPT（特別是 Gemini / Claude）須具備明確下載／附件特徵，避免正文中提及檔名的按鈕或參考元素觸發假陽性
+          if (host !== 'chatgpt.com') {
+            const attrHint = [
+              chip.getAttribute?.('download') ?? '',
+              chip.getAttribute?.('aria-label') || '',
+              chip.getAttribute?.('title') || '',
+              chip.getAttribute?.('data-testid') || '',
+              typeof chip.className === 'string' ? chip.className : ''
+            ].join(' ');
+            const looksLikeDownloadChip = chip.hasAttribute?.('download') ||
+              /(?:download|下載|下载|export|匯出|attachment|artifact|file-chip|file-card|deliverable)/i.test(attrHint);
+            if (!looksLikeDownloadChip || chip.closest?.('p, li, blockquote')) continue;
+          }
           seenNames.add(fname.toLowerCase());
           const msgIdHolder = chip.closest?.('[data-message-id]') || scope.closest?.('[data-message-id]') || queryIn(scope, '[data-message-id]').at(-1);
           found.push({
@@ -1473,6 +1570,9 @@ export async function runPageAction(m) {
       for (const el of leaves) {
         const fname = extractChipFilename(el.textContent || '');
         if (!fname || seenNames.has(fname.toLowerCase())) continue;
+        // 避免把純文字回覆段落內單獨提到的檔名（非按鈕且非檔案卡）誤認
+        const inBtn = Boolean(el.closest?.('a, button, [role="button"], [data-testid*="file" i], [data-testid*="attachment" i]'));
+        if (!inBtn && el.closest?.('li, blockquote')) continue;
         seenNames.add(fname.toLowerCase());
         const msgIdHolder = el.closest?.('[data-message-id]') || scope.closest?.('[data-message-id]') || queryIn(scope, '[data-message-id]').at(-1);
         found.push({
@@ -1621,17 +1721,21 @@ export async function runPageAction(m) {
             if (blob && blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
               const cdName = parseCdFilename(cd);
               const finalName = cdName || fallbackName;
-              const mime = blob.type || ct.split(';')[0]?.trim() || 'application/octet-stream';
-              if (!(/^text\/html/i.test(mime) && !/\.html?$/i.test(finalName))) {
-                const dataUrl = await blobToDataUrl(blob);
-                let textContent = '';
-                if (isTextLikeFileMeta(finalName, mime) && blob.size <= 1024 * 1024) {
-                  try { textContent = (await blob.text()).slice(0, 25000); } catch {}
-                }
-                if (dataUrl && dataUrl.startsWith('data:')) {
-                  debugLog?.push('interpreter-direct-ok:' + blob.size);
-                  return {directFile: {name: finalName, type: mime, size: blob.size, dataUrl, textContent}};
-                }
+              const rawMime = blob.type || ct.split(';')[0]?.trim() || 'application/octet-stream';
+              const chk = await validateFileBlobInPage(finalName, rawMime, blob);
+              if (!chk.ok) {
+                debugLog?.push('reject-interpreter:' + chk.reason);
+                continue;
+              }
+              const mime = chk.mime;
+              const dataUrl = await blobToDataUrl(blob);
+              let textContent = '';
+              if (chk.isText && blob.size <= 1024 * 1024) {
+                try { textContent = (await blob.text()).slice(0, 40000); } catch {}
+              }
+              if (dataUrl && dataUrl.startsWith('data:')) {
+                debugLog?.push('interpreter-direct-ok:' + blob.size + ':hex=' + chk.headHex);
+                return {directFile: {name: finalName, type: mime, size: blob.size, dataUrl, textContent}};
               }
             }
             debugLog?.push('interpreter-nonjson-empty:' + ct.slice(0, 30));
@@ -1702,17 +1806,21 @@ export async function runPageAction(m) {
           const blob = await res.blob();
           if (blob && blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
             const finalName = parseCdFilename(cd) || fallbackName;
-            const mime = blob.type || ct.split(';')[0]?.trim() || 'application/octet-stream';
-            if (!(/^text\/html/i.test(mime) && !/\.html?$/i.test(finalName))) {
-              const dataUrl = await blobToDataUrl(blob);
-              let textContent = '';
-              if (isTextLikeFileMeta(finalName, mime) && blob.size <= 1024 * 1024) {
-                try { textContent = (await blob.text()).slice(0, 40000); } catch {}
-              }
-              if (dataUrl && dataUrl.startsWith('data:')) {
-                debugLog?.push('cntr-direct-ok:' + blob.size);
-                return {directFile: {name: finalName, type: mime, size: blob.size, dataUrl, textContent}};
-              }
+            const rawMime = blob.type || ct.split(';')[0]?.trim() || 'application/octet-stream';
+            const chk = await validateFileBlobInPage(finalName, rawMime, blob);
+            if (!chk.ok) {
+              debugLog?.push('reject-cntr:' + chk.reason);
+              continue;
+            }
+            const mime = chk.mime;
+            const dataUrl = await blobToDataUrl(blob);
+            let textContent = '';
+            if (chk.isText && blob.size <= 1024 * 1024) {
+              try { textContent = (await blob.text()).slice(0, 40000); } catch {}
+            }
+            if (dataUrl && dataUrl.startsWith('data:')) {
+              debugLog?.push('cntr-direct-ok:' + blob.size + ':hex=' + chk.headHex);
+              return {directFile: {name: finalName, type: mime, size: blob.size, dataUrl, textContent}};
             }
           }
           continue;
@@ -1821,6 +1929,8 @@ export async function runPageAction(m) {
     const entries = [];
     const seenKey = new Set();
     const assistantMsgIds = [];
+    const containerIds = new Set();
+    const turnShapeSummary = [];
     const addEntry = e => {
       const k = (e.kind || '') + '|' + (e.sandboxPath || e.fileId || e.url || '') + '|' + (e.name || '').toLowerCase();
       if (seenKey.has(k)) return;
@@ -1828,16 +1938,18 @@ export async function runPageAction(m) {
       entries.push(e);
     };
 
-    const scanObj = (obj, msgId, depth = 0) => {
+    const scanObj = (obj, msgId, depth = 0, inheritedContainerId = '') => {
       if (!obj || depth > 8) return;
       if (typeof obj === 'string') {
+        const cntrMatches = obj.match(/\bcntr_[a-z0-9_-]{6,}\b/gi) || [];
+        for (const c of cntrMatches) containerIds.add(c);
         const sbMatches = obj.match(/sandbox:\/[^\s)"'<>\\]+/gi) || [];
         for (const rawSb of sbMatches) {
           const sp = rawSb.replace(/^sandbox:/i, '');
           const seg = sp.split('/').pop() || '';
           let name = seg;
           try { name = decodeURIComponent(seg); } catch {}
-          addEntry({kind: 'sandbox', sandboxPath: sp, messageId: msgId, name: sanitizeFilename(name, 'ai-file.txt')});
+          addEntry({kind: 'sandbox', sandboxPath: sp, containerId: inheritedContainerId, messageId: msgId, name: sanitizeFilename(name, 'ai-file.txt')});
         }
         const mntMatches = obj.match(/\/mnt\/data\/[^\s)"'<>\\,]+/g) || [];
         for (const sp of mntMatches) {
@@ -1845,26 +1957,31 @@ export async function runPageAction(m) {
           let name = seg;
           try { name = decodeURIComponent(seg); } catch {}
           if (DELIVERABLE_FILE_EXT_RE.test(name)) {
-            addEntry({kind: 'sandbox', sandboxPath: sp, messageId: msgId, name: sanitizeFilename(name, 'ai-file.txt')});
+            addEntry({kind: 'sandbox', sandboxPath: sp, containerId: inheritedContainerId, messageId: msgId, name: sanitizeFilename(name, 'ai-file.txt')});
           }
         }
         return;
       }
       if (Array.isArray(obj)) {
-        for (const it of obj) scanObj(it, msgId, depth + 1);
+        for (const it of obj) scanObj(it, msgId, depth + 1, inheritedContainerId);
         return;
       }
       if (typeof obj === 'object') {
-        const cid = typeof obj.container_id === 'string' && /^cntr_[a-z0-9_-]{4,}$/i.test(obj.container_id) ? obj.container_id : '';
+        const ownCid = typeof obj.container_id === 'string' && /^cntr_[a-z0-9_-]{4,}$/i.test(obj.container_id) ? obj.container_id : '';
+        if (ownCid) containerIds.add(ownCid);
+        const cid = ownCid || inheritedContainerId;
         const fid = obj.file_id || obj.asset_pointer || obj.id;
-        const fname = obj.name || obj.filename || obj.file_name || obj.title || '';
-        if (typeof fid === 'string' && /^(?:(?:file-service|sediment):\/\/)?(?:c?file)[-_][a-z0-9_-]{6,}$/i.test(fid)) {
+        const fname = obj.name || obj.filename || obj.file_name || obj.title || obj.alt || '';
+        const ctHint = String(obj.mime_type || obj.content_type || obj.type || '');
+        const looksLikeImageObj = /image|dalle|multimodal/i.test(ctHint) ||
+          (typeof obj.width === 'number' && typeof obj.height === 'number' && obj.width > 0 && obj.height > 0);
+        if (!looksLikeImageObj && typeof fid === 'string' && /^(?:(?:file-service|sediment):\/\/)?(?:c?file)[-_][a-z0-9_-]{6,}$/i.test(fid)) {
           const cleanName = sanitizeFilename(fname, '');
           const isContainerFile = Boolean(cid || /^cfile[-_]/i.test(fid));
           if (cleanName && DELIVERABLE_FILE_EXT_RE.test(cleanName)) {
             addEntry({kind: isContainerFile ? 'container-file' : 'file-id', containerId: cid, fileId: fid, messageId: msgId, name: cleanName});
-          } else if (!cleanName && wantedNames.length === 1 && !/image/i.test(String(obj.mime_type || obj.content_type || ''))) {
-            addEntry({kind: isContainerFile ? 'container-file' : 'file-id', containerId: cid, fileId: fid, messageId: msgId, name: wantedNames[0]});
+          } else if (isContainerFile && !cleanName && wantedNames.length === 1) {
+            addEntry({kind: 'container-file', containerId: cid, fileId: fid, messageId: msgId, name: wantedNames[0]});
           }
         }
         if (typeof obj.sandbox_path === 'string' && obj.sandbox_path) {
@@ -1877,7 +1994,7 @@ export async function runPageAction(m) {
           addEntry({kind: 'url', url: obj.download_url, messageId: msgId, name: sanitizeFilename(fname, 'ai-file.txt')});
         }
         for (const val of Object.values(obj)) {
-          scanObj(val, msgId, depth + 1);
+          scanObj(val, msgId, depth + 1, cid);
         }
       }
     };
@@ -1886,10 +2003,52 @@ export async function runPageAction(m) {
       const msg = node?.message;
       if (!msg) continue;
       const msgId = msg.id || node.id || '';
+      const role = msg.author?.role || '?';
+      const ct = msg.content?.content_type || '?';
+      if (turnShapeSummary.length < 6) {
+        const metaKeys = msg.metadata ? Object.keys(msg.metadata).filter(k => /file|attach|contain|cit|ref|sand|code|agg/i.test(k)).slice(0, 4) : [];
+        turnShapeSummary.push(role + ':' + ct + (metaKeys.length ? '[' + metaKeys.join(',') + ']' : ''));
+      }
       if (msg.author?.role === 'assistant') assistantMsgIds.push(msgId);
-      scanObj(msg.content, msgId, 0);
-      scanObj(msg.metadata, msgId, 0);
+      scanObj(msg.content, msgId, 0, '');
+      scanObj(msg.metadata, msgId, 0, '');
     }
+    if (turnShapeSummary.length) debugLog?.push('tn-shape:' + turnShapeSummary.join('|').slice(0, 140));
+    if (containerIds.size > 0) debugLog?.push('tn-cntr:' + containerIds.size);
+
+    // 若找到 container_id 但尚未取得 cfile_，主動向容器檔案清單 API 查詢精準 cfile_ ID
+    if (containerIds.size > 0 && !entries.some(e => e.kind === 'container-file')) {
+      for (const cid of containerIds) {
+        try {
+          const listRes = await fetch('/backend-api/containers/' + encodeURIComponent(cid) + '/files', {
+            credentials: 'include',
+            headers
+          });
+          if (listRes.ok) {
+            const listJson = await listRes.json().catch(() => null);
+            const items = Array.isArray(listJson?.data) ? listJson.data : (Array.isArray(listJson?.files) ? listJson.files : []);
+            for (const it of items) {
+              const fpath = String(it?.path || it?.name || it?.filename || '');
+              const base = sanitizeFilename(fpath.split('/').pop() || '', '');
+              const cfid = String(it?.id || it?.file_id || '');
+              if (cfid && base && DELIVERABLE_FILE_EXT_RE.test(base)) {
+                const matchWanted = !wantedNames.length || wantedNames.some(w => w.toLowerCase() === base.toLowerCase());
+                if (matchWanted) {
+                  addEntry({kind: 'container-file', containerId: cid, fileId: cfid, messageId: assistantMsgIds.at(-1) || '', name: base});
+                }
+              }
+            }
+          } else {
+            debugLog?.push('cntr-list-' + listRes.status);
+          }
+        } catch {}
+      }
+    }
+    // 優先排序：明確 container-file / url 排在舊式 sandbox API 之前
+    entries.sort((a, b) => {
+      const rank = k => k === 'url' ? 0 : k === 'container-file' ? 1 : k === 'file-id' ? 2 : 3;
+      return rank(a.kind) - rank(b.kind);
+    });
     return {entries, token, convId, assistantMsgIds};
   }
 
@@ -1914,13 +2073,18 @@ export async function runPageAction(m) {
           const res = await fetch(fetchUrl);
           const blob = await res.blob();
           if (blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
+            const chk = await validateFileBlobInPage(fallbackName, blob.type, blob);
+            if (!chk.ok) {
+              debugLog.push('reject-data:' + chk.reason);
+              return null;
+            }
             let textContent = '';
-            if (isTextLikeFileMeta(fallbackName, blob.type) && blob.size <= 1024 * 1024) {
-              try { textContent = (await blob.text()).slice(0, 25000); } catch {}
+            if (chk.isText && blob.size <= 1024 * 1024) {
+              try { textContent = (await blob.text()).slice(0, 40000); } catch {}
             }
             return {
               name: fallbackName,
-              type: blob.type || 'application/octet-stream',
+              type: chk.mime,
               size: blob.size,
               dataUrl: fetchUrl,
               textContent
@@ -1938,23 +2102,27 @@ export async function runPageAction(m) {
           if (blob && blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
             const cdName = parseCdFilename(res.headers.get('content-disposition'));
             const finalName = cdName || fallbackName;
-            const mime = blob.type || res.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream';
-            if (!(/^text\/html/i.test(mime) && !/\.html?$/i.test(finalName))) {
-              const dataUrl = await blobToDataUrl(blob);
-              let textContent = '';
-              if (isTextLikeFileMeta(finalName, mime) && blob.size <= 1024 * 1024) {
-                try { textContent = (await blob.text()).slice(0, 25000); } catch {}
-              }
-              if (dataUrl && dataUrl.startsWith('data:')) {
-                return {
-                  name: finalName,
-                  type: mime,
-                  size: blob.size,
-                  dataUrl,
-                  textContent,
-                  sourceUrl: /^https?:\/\//i.test(fetchUrl) ? fetchUrl : ''
-                };
-              }
+            const rawMime = blob.type || res.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream';
+            const chk = await validateFileBlobInPage(finalName, rawMime, blob);
+            if (!chk.ok) {
+              debugLog.push('reject-fetch:' + chk.reason);
+              return null;
+            }
+            const mime = chk.mime;
+            const dataUrl = await blobToDataUrl(blob);
+            let textContent = '';
+            if (chk.isText && blob.size <= 1024 * 1024) {
+              try { textContent = (await blob.text()).slice(0, 40000); } catch {}
+            }
+            if (dataUrl && dataUrl.startsWith('data:')) {
+              return {
+                name: finalName,
+                type: mime,
+                size: blob.size,
+                dataUrl,
+                textContent,
+                sourceUrl: /^https?:\/\//i.test(fetchUrl) ? fetchUrl : ''
+              };
             }
           }
         } else {
@@ -2080,56 +2248,101 @@ export async function runPageAction(m) {
     const clickableChips = info.files
       .filter(f => f && f.name && !capturedNames.has(f.name.toLowerCase()))
       .map(f => ({name: f.name, kind: f.kind}));
-    return {files: captured, clickableChips, debug: debugLog.slice(0, 14)};
+    return {files: captured, clickableChips, debug: debugLog.slice(0, 20)};
   }
 
   function clickFileChipForJob(m) {
     const targetName = String(m.name || '').trim().toLowerCase();
-    if (!targetName) return {clicked: false};
+    if (!targetName) return {clicked: false, reason: 'empty-name'};
     const users = list(config.user);
     let anchor = users.at(-1);
     if (!anchor || !hasJob(anchor, m.job)) anchor = findUserAnchorByJob(m.job);
-    if (!anchor) return {clicked: false};
+    if (!anchor) return {clicked: false, reason: 'no-anchor'};
     const userTurn = liftToUserTurn(anchor);
     let followingAnswers = listAfter(config.answers, userTurn, m.job);
     if (!followingAnswers.length) followingAnswers = findFallbackAnswersAfter(userTurn, m.job);
+    const hasLargeImg = node => {
+      if (!node) return false;
+      for (const img of queryIn(node, 'img')) {
+        const rect = img.getBoundingClientRect?.() || {width: 0, height: 0};
+        if ((rect.width || 0) >= 64 || (rect.height || 0) >= 64 || (img.naturalWidth || 0) >= 120 || (img.naturalHeight || 0) >= 120) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const matchedTargets = [];
     for (const ans of followingAnswers) {
       const scope = findAnswerContainer(ans) || ans;
-      const candidates = queryIn(scope, 'a, button, [role="button"], [data-testid*="file" i], span, div')
+      const rawEls = queryIn(scope, 'a, button, [role="button"], [data-testid*="file" i], span, div')
         .filter(el => visible(el) && !el.closest?.('pre, code'));
-      for (const el of candidates) {
+      const hits = [];
+      for (const el of rawEls) {
+        if (hasLargeImg(el)) continue;
         const txt = (el.innerText || el.textContent || el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '').trim();
-        if (!txt || txt.length > 260) continue;
+        if (!txt || txt.length > 220) continue;
         const fname = extractChipFilename(txt);
         if (!fname || fname.toLowerCase() !== targetName) continue;
-        const clickable = el.closest?.('a, button, [role="button"]') || el;
-        try {
-          clickable.click();
-          return {clicked: true, tag: clickable.tagName?.toLowerCase() || ''};
-        } catch {}
+        hits.push(el);
+      }
+      // 只保留最內層命中的元素，避免外層大 div 搶先被點到！
+      const innermost = hits.filter(el => !hits.some(other => other !== el && containsCrossingShadow(el, other)));
+      for (const el of innermost) {
+        const anc = el.closest?.('a, button, [role="button"]');
+        let clickable = el;
+        if (anc && !hasLargeImg(anc)) {
+          const ancText = (anc.innerText || anc.textContent || anc.getAttribute?.('aria-label') || '').trim();
+          const ancAria = (anc.getAttribute?.('aria-label') || anc.getAttribute?.('title') || '').trim();
+          const badAria = /(?:download\s*image|下載圖片|下载图片|copy|複製|复制)/i.test(ancAria);
+          if (!badAria && ancText.length <= 240 && ancText.toLowerCase().includes(targetName)) {
+            clickable = anc;
+          }
+        }
+        const href = (clickable.getAttribute?.('href') || '').trim();
+        const tag = clickable.tagName?.toLowerCase() || '';
+        const score = (/^sandbox:/i.test(href) || clickable.hasAttribute?.('download')) ? 3
+          : (tag === 'a' || tag === 'button' || clickable.getAttribute?.('role') === 'button') ? 2 : 1;
+        matchedTargets.push({clickable, score, tag});
       }
     }
-    return {clicked: false};
+    matchedTargets.sort((a, b) => b.score - a.score);
+    for (const item of matchedTargets) {
+      const clickable = item.clickable;
+      if (hasLargeImg(clickable)) continue;
+      try {
+        const textPreview = (clickable.innerText || clickable.textContent || clickable.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        clickable.click();
+        return {
+          clicked: true,
+          tag: item.tag,
+          role: clickable.getAttribute?.('role') || '',
+          textPreview
+        };
+      } catch {}
+    }
+    return {clicked: false, reason: 'no-safe-chip'};
   }
 
   async function fetchBlobUrlInPage(m) {
     const url = String(m.url || '').trim();
     const fallbackName = sanitizeFilename(m.name || 'ai-file.txt', 'ai-file.txt');
-    if (!/^blob:/i.test(url)) return {file: null};
+    if (!/^blob:/i.test(url)) return {file: null, reason: 'not-blob'};
     try {
       const res = await fetch(url);
-      if (!res.ok) return {file: null};
+      if (!res.ok) return {file: null, reason: 'blob-http-' + res.status};
       const blob = await res.blob();
-      if (!blob || blob.size === 0 || blob.size > 6 * 1024 * 1024) return {file: null};
+      if (!blob || blob.size === 0 || blob.size > 6 * 1024 * 1024) return {file: null, reason: 'blob-size-' + (blob?.size || 0)};
+      const chk = await validateFileBlobInPage(fallbackName, blob.type || 'application/octet-stream', blob);
+      if (!chk.ok) return {file: null, reason: chk.reason};
       const dataUrl = await blobToDataUrl(blob);
-      const mime = blob.type || 'application/octet-stream';
+      const mime = chk.mime;
       let textContent = '';
-      if (isTextLikeFileMeta(fallbackName, mime) && blob.size <= 1024 * 1024) {
+      if (chk.isText && blob.size <= 1024 * 1024) {
         try { textContent = (await blob.text()).slice(0, 40000); } catch {}
       }
       return {file: {name: fallbackName, type: mime, size: blob.size, dataUrl, textContent}};
     } catch {
-      return {file: null};
+      return {file: null, reason: 'blob-exc'};
     }
   }
 
