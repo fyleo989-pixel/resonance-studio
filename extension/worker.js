@@ -897,6 +897,87 @@ async function resolveCapturedImages(tabId, jobId, bound, expectedOrigin, allowG
   return out;
 }
 
+function parseCdFilenameInWorker(cdHeader) {
+  const h = String(cdHeader || '');
+  const utf8 = h.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+  if (utf8) {
+    try { return decodeURIComponent(utf8[1].trim()).replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim().slice(0, 110); } catch {}
+  }
+  const plain = h.match(/filename\s*=\s*"?([^";\r\n]+)"?/i);
+  if (plain) return plain[1].trim().replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim().slice(0, 110);
+  return '';
+}
+
+function isTextLikeFileInWorker(name, mime) {
+  const t = String(mime || '').toLowerCase();
+  if (t.startsWith('text/') || t.includes('json') || t.includes('xml') || t.includes('javascript') || t.includes('yaml') || t.includes('csv')) {
+    return true;
+  }
+  return /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf)$/i.test(String(name || ''));
+}
+
+async function fetchFileAsDataUrl(url, fallbackName = 'ai-file.txt') {
+  if (!/^https?:\/\//i.test(url || '')) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    let res = await fetch(url, {credentials: 'include', signal: controller.signal}).catch(() => null);
+    if (!res || !res.ok) {
+      res = await fetch(url, {signal: controller.signal}).catch(() => null);
+    }
+    if (!res || !res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0 || blob.size > 6 * 1024 * 1024) return null;
+    const cdName = parseCdFilenameInWorker(res.headers.get('content-disposition'));
+    const name = cdName || fallbackName;
+    const mime = blob.type || res.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream';
+    if (/^text\/html/i.test(mime) && !/\.html?$/i.test(name)) return null;
+    const buf = await blob.arrayBuffer();
+    const b64 = await arrayBufferToBase64(buf);
+    const dataUrl = 'data:' + mime + ';base64,' + b64;
+    let textContent = '';
+    if (isTextLikeFileInWorker(name, mime) && blob.size <= 1024 * 1024) {
+      try { textContent = new TextDecoder('utf-8', {fatal: false}).decode(buf).slice(0, 25000); } catch {}
+    }
+    return {name, type: mime, size: blob.size, dataUrl, textContent, sourceUrl: url};
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveCapturedFiles(tabId, jobId, bound, expectedOrigin, allowGeneric = false) {
+  let rawList = [];
+  try {
+    const cap = await message(tabId, {action: 'captureFiles', job: jobId, bound, allowGeneric}, expectedOrigin);
+    if (Array.isArray(cap?.files)) rawList = cap.files;
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (let i = 0; i < rawList.length && out.length < 4; i++) {
+    const item = rawList[i];
+    if (!item) continue;
+    if (item.dataUrl && /^data:[^;]*;base64,/i.test(item.dataUrl) && item.dataUrl.length <= 9 * 1024 * 1024) {
+      out.push({
+        name: String(item.name || ('ai-file-' + (out.length + 1) + '.txt')).slice(0, 110),
+        type: String(item.type || 'application/octet-stream').slice(0, 100),
+        size: Number(item.size) || 0,
+        dataUrl: item.dataUrl,
+        textContent: typeof item.textContent === 'string' ? item.textContent.slice(0, 25000) : '',
+        sourceUrl: item.sourceUrl || ''
+      });
+      continue;
+    }
+    if (item.sourceUrl) {
+      const fetched = await fetchFileAsDataUrl(item.sourceUrl, item.name || ('ai-file-' + (out.length + 1) + '.txt'));
+      if (fetched) out.push(fetched);
+    }
+  }
+  return out;
+}
+
 const SCHEDULE_ALARM_NAME = 'resonance-schedule-wake';
 const SCHEDULE_META_KEY = 'resonance-schedule-meta';
 async function saveScheduleMeta(meta) {
@@ -1090,8 +1171,9 @@ async function handle(m, sender) {
       const plainCandidate = stripMarkup(result.text || '');
       const plainPrompt = job.promptNorm ? stripMarkup(job.promptNorm) : '';
       const imgCount = Number(result.imageCount) || 0;
+      const fileCount = Number(result.fileCount) || 0;
       const isPromptEcho = Boolean(
-        imgCount === 0 && (
+        imgCount === 0 && fileCount === 0 && (
           /^(?:【常駐參考網址：|【MCP\s*(?:資源|工具結果)：|討論紀錄：\s*(?:尚無其他意見)?$|尚無其他意見$)/.test((result.text || '').trim()) ||
           (job.promptNorm && normCandidate.length >= 6 && job.promptNorm.includes(normCandidate)) ||
           (plainPrompt && plainCandidate.length >= 6 && plainPrompt.includes(plainCandidate))
@@ -1107,28 +1189,43 @@ async function handle(m, sender) {
       }
       const now = Date.now();
       const imgSig = result.imageSignature || '';
-      if (result.text !== job.text || imgSig !== (job.imageSignature || '') || result.state !== 'candidate' || job.lastState !== 'candidate' || !job.stableSince) {
+      const fileSig = result.fileSignature || '';
+      if (result.text !== job.text || imgSig !== (job.imageSignature || '') || fileSig !== (job.fileSignature || '') || result.state !== 'candidate' || job.lastState !== 'candidate' || !job.stableSince) {
         job.stableSince = now;
       }
       job.text = result.text || '';
       job.imageSignature = imgSig;
       job.imageCount = imgCount;
+      job.fileSignature = fileSig;
+      job.fileCount = fileCount;
       job.lastState = result.state;
       const requiredStableMs = result.completeSignal ? 3800 : 8000;
       const stableMs = now - job.stableSince;
-      if (result.state === 'candidate' && (job.text || imgCount > 0) && stableMs >= requiredStableMs) {
+      if (result.state === 'candidate' && (job.text || imgCount > 0 || fileCount > 0) && stableMs >= requiredStableMs) {
         const capturedImages = imgCount > 0
           ? await resolveCapturedImages(tab.id, m.job, job.bound, expectedOrigin, allowGeneric)
           : [];
-        const finalText = job.text || (capturedImages.length ? '（已生成 ' + capturedImages.length + ' 張圖片）' : '');
+        const capturedFiles = fileCount > 0
+          ? await resolveCapturedFiles(tab.id, m.job, job.bound, expectedOrigin, allowGeneric)
+          : [];
+        const fallbackSummary = capturedFiles.length
+          ? ('（已產出 ' + capturedFiles.length + ' 個檔案：' + capturedFiles.map(f => f.name).join('、') + '）')
+          : (capturedImages.length ? '（已生成 ' + capturedImages.length + ' 張圖片）' : '');
+        const finalText = job.text || fallbackSummary;
         job.state='complete';
         job.text = finalText;
         // storage.session 不存過大的完整 dataUrl 以免超限，只回傳給當次呼叫
         await put(jobKey,job);
         const boundPath = !isProvisionalPath(job.bound) ? job.bound : (!isProvisionalPath(result.path) ? result.path : '');
         const conversationUrl = boundPath ? expectedOrigin + boundPath : '';
-        const out = {state:'complete',text:finalText,conversationUrl,diagnostic:{...result.diagnostic,stableMs,capturedImages:capturedImages.length}};
+        const out = {
+          state:'complete',
+          text:finalText,
+          conversationUrl,
+          diagnostic:{...result.diagnostic,stableMs,capturedImages:capturedImages.length,capturedFiles:capturedFiles.length}
+        };
         if (capturedImages.length) out.images = capturedImages;
+        if (capturedFiles.length) out.files = capturedFiles;
         return out;
       }
       await put(jobKey,job);

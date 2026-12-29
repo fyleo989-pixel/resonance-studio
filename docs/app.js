@@ -263,7 +263,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.10.2', steps: localDiagnostics, connector: result.entries
+      website: '0.11.0', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -312,6 +312,7 @@ let execution = 0;
 let draftUrls = [];
 let draftImages = [];
 let draftFiles = [];
+let manualFiles = [];
 let draggingAi = null;
 
 const MAX_ROUNDS = 20;
@@ -580,15 +581,31 @@ if (!data) {
 const room = () => data.rooms.find(r => r.id === data.active);
 function status(text) { $('status').textContent = text; }
 function save() {
-  // 寫入 localStorage 時不保存大型二進位檔案與大圖原檔 dataUrl，保留輕量 thumbUrl 避免超過 5MB 儲存上限
+  // 寫入 localStorage 時不保存大型二進位檔案與大圖原檔 dataUrl，保留輕量 thumbUrl 與純文字 textContent 避免超過 5MB 儲存上限
   const stripImages = list => Array.isArray(list)
     ? list.map(({id, name, type, thumbUrl, fromAi, alt}) => ({id, name, type, thumbUrl, fromAi, alt}))
+    : undefined;
+  const stripFiles = list => Array.isArray(list)
+    ? list.map(({id, name, type, size, fromAi, textContent, sourceUrl}) => ({
+        id, name, type, size, fromAi,
+        ...(typeof textContent === 'string' && textContent ? {textContent: textContent.slice(0, 12000)} : {}),
+        ...(sourceUrl ? {sourceUrl} : {})
+      }))
     : undefined;
   const roomsSafe = Array.isArray(data.rooms)
     ? data.rooms.map(rm => ({
         ...rm,
         messages: Array.isArray(rm.messages)
-          ? rm.messages.map(m => (Array.isArray(m.images) && m.images.length) ? {...m, images: stripImages(m.images)} : m)
+          ? rm.messages.map(m => {
+              const hasImgs = Array.isArray(m.images) && m.images.length;
+              const hasFiles = Array.isArray(m.files) && m.files.length;
+              if (!hasImgs && !hasFiles) return m;
+              return {
+                ...m,
+                ...(hasImgs ? {images: stripImages(m.images)} : {}),
+                ...(hasFiles ? {files: stripFiles(m.files)} : {})
+              };
+            })
           : []
       }))
     : data.rooms;
@@ -597,9 +614,8 @@ function save() {
     rooms: roomsSafe,
     run: data.run ? {
       ...data.run,
-      files: Array.isArray(data.run.files)
-        ? data.run.files.map(({name, type, size, textContent}) => ({name, type, size, textContent}))
-        : undefined,
+      files: stripFiles(data.run.files),
+      sharedFiles: stripFiles(data.run.sharedFiles),
       images: stripImages(data.run.images),
       sharedImages: stripImages(data.run.sharedImages)
     } : null
@@ -711,10 +727,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.10.2') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.10.2 修復 GPT 誤讀常駐網址與跨視窗開頁）';
+    if (connection && compareVersion(connectorVersion, '0.11.0') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.11.0 支援 AI 產出檔案自動抓回與跨 AI 交付）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.10.2';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.11.0';
     }
     if (connection) {
       refreshTabs(true);
@@ -1179,7 +1195,11 @@ function render() {
     if (message.source) subParts.push(message.source);
     if (subParts.length) titleWrap.append(node('span', 'speaker-sub', subParts.join(' · ')));
     const imgList = (message.images || []).filter(img => img && (img.dataUrl || img.thumbUrl));
+    const aiFileList = message.ai !== '你'
+      ? (message.files || []).filter(f => f && f.name)
+      : [];
     const isAiImg = message.ai !== '你' && imgList.length > 0;
+    const isAiFile = aiFileList.length > 0;
     const displayText = message.ai === '你'
       ? (message.text || '')
       : stripCapturedPrivateImageMarkdown(message.text, imgList);
@@ -1189,6 +1209,17 @@ function render() {
     copyBody.type = 'button';
     copyBody.onclick = () => copyText(displayText || message.text, '已複製「' + message.ai + '」的內容');
     actions.append(copyBody);
+    if (message.ai !== '你' && (displayText || message.text)) {
+      const exportMd = node('button', 'mini-btn', '匯出 .md');
+      exportMd.type = 'button';
+      exportMd.title = '將這則 AI 回覆直接存成 Markdown 檔案下載';
+      exportMd.onclick = () => {
+        const safeAi = String(message.ai || 'ai').replace(/[\\/:*?"<>|\s]+/g, '-');
+        const fname = safeAi + (message.round ? '-r' + message.round : '') + '.md';
+        downloadFileData({name: fname, type: 'text/markdown;charset=utf-8', textContent: displayText || message.text});
+      };
+      actions.append(exportMd);
+    }
     if (message.prompt) {
       const copyTurnPrompt = node('button', 'mini-btn', '複製提示詞');
       copyTurnPrompt.type = 'button';
@@ -1197,6 +1228,67 @@ function render() {
     }
     meta.append(titleWrap, actions);
     const body = node('div', message.ai === '你' ? 'body' : 'body md-body');
+
+    // 若是 AI 產出檔案，置於該則回覆最上方方便下載、預覽與帶入下一輪交付
+    if (isAiFile) {
+      const fileGrid = node('div', 'gen-file-list');
+      for (const f of aiFileList) {
+        const card = node('div', 'gen-file-card');
+        const info = node('div', 'gen-file-info');
+        info.append(node('span', 'gen-file-icon', fileIconFor(f.name, f.type)));
+        const txt = node('div', 'gen-file-text');
+        const nameEl = node('span', 'gen-file-name', f.name);
+        nameEl.title = f.name;
+        const metaBits = [];
+        if (f.size) metaBits.push(formatBytes(f.size));
+        metaBits.push((f.fromAi || message.ai) + ' 產出');
+        if (!f.dataUrl && !f.textContent) metaBits.push('重整後僅保留紀錄');
+        txt.append(nameEl, node('span', 'gen-file-meta', metaBits.join(' · ')));
+        info.append(txt);
+
+        const fActs = node('div', 'gen-file-actions');
+        if (f.textContent) {
+          const prevBtn = node('button', 'mini-btn', '👁 預覽');
+          prevBtn.type = 'button';
+          prevBtn.onclick = () => openFileModal(f);
+          fActs.append(prevBtn);
+        }
+        if (f.dataUrl || f.textContent || f.sourceUrl) {
+          const dlBtn = node('button', 'mini-btn', '⬇ 下載');
+          dlBtn.type = 'button';
+          dlBtn.onclick = () => downloadFileData(f);
+          fActs.append(dlBtn);
+        }
+        if (f.dataUrl || f.textContent) {
+          const reuseBtn = node('button', 'mini-btn', '📎 帶入下一輪');
+          reuseBtn.type = 'button';
+          reuseBtn.title = '將此檔案加入輸入區附件，方便交給下一場討論的所有 AI';
+          reuseBtn.onclick = () => {
+            const existingIdx = draftFiles.findIndex(x => x.name === f.name);
+            if (existingIdx < 0 && draftFiles.length >= 4) return status('單次最多附加 4 個檔案');
+            const dataUrl = f.dataUrl || textToUtf8DataUrl(f.textContent || '', f.type || 'text/plain');
+            const item = {
+              id: uuid(),
+              name: f.name,
+              type: f.type || 'application/octet-stream',
+              size: f.size || (f.textContent ? new Blob([f.textContent]).size : 0),
+              lastModified: Date.now(),
+              attachedAt: Date.now(),
+              dataUrl,
+              textContent: f.textContent || ''
+            };
+            if (existingIdx >= 0) draftFiles[existingIdx] = item;
+            else draftFiles.push(item);
+            renderAttachments();
+            status('已將「' + f.name + '」加入下一輪附加檔案');
+          };
+          fActs.append(reuseBtn);
+        }
+        card.append(info, fActs);
+        fileGrid.append(card);
+      }
+      body.append(fileGrid);
+    }
 
     // 若是 AI 生成圖片，優先直接顯示在該則回覆最上方，並使用輕量縮圖加速渲染（點圖燈箱與下載維持高畫質原檔）
     if (isAiImg) {
@@ -1247,7 +1339,7 @@ function render() {
       }
     }
     if ((Array.isArray(message.urls) && message.urls.length) ||
-        (Array.isArray(message.files) && message.files.length) ||
+        (!isAiFile && Array.isArray(message.files) && message.files.length) ||
         (!isAiImg && imgList.length)) {
       const attWrap = node('div', 'msg-attachments');
       for (const u of message.urls || []) {
@@ -1257,9 +1349,11 @@ function render() {
         link.rel = 'noopener noreferrer';
         attWrap.append(link);
       }
-      for (const f of message.files || []) {
-        const badge = node('span', 'msg-file', '📄 ' + f.name + (f.size ? '（' + formatBytes(f.size) + '）' : ''));
-        attWrap.append(badge);
+      if (!isAiFile) {
+        for (const f of message.files || []) {
+          const badge = node('span', 'msg-file', '📄 ' + f.name + (f.size ? '（' + formatBytes(f.size) + '）' : ''));
+          attWrap.append(badge);
+        }
       }
       if (!isAiImg && imgList.length) {
         for (const img of imgList) {
@@ -2589,6 +2683,139 @@ function openImageModal(src, title = '圖片檢視') {
   dlg.showModal();
 }
 
+function fileIconFor(name, type = '') {
+  const n = String(name || '').toLowerCase();
+  const t = String(type || '').toLowerCase();
+  if (/\.(xlsx?|csv|tsv|ods)$/.test(n) || t.includes('spreadsheet') || t.includes('csv')) return '📊';
+  if (/\.(zip|tar|gz|7z|rar)$/.test(n) || t.includes('zip')) return '📦';
+  if (/\.pdf$/.test(n) || t.includes('pdf')) return '📕';
+  if (/\.(docx?|rtf|odt|txt|md|markdown)$/.test(n)) return '📝';
+  if (/\.(json|js|ts|py|html?|css|xml|yaml|yml|sql|sh)$/.test(n)) return '💻';
+  return '📄';
+}
+
+function textToUtf8DataUrl(text, mime = 'text/plain;charset=utf-8') {
+  const str = String(text || '');
+  try {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 8192) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    return 'data:' + mime + ';base64,' + btoa(bin);
+  } catch {
+    return 'data:' + mime + ';charset=utf-8,' + encodeURIComponent(str);
+  }
+}
+
+function downloadFileData(file) {
+  if (!file) return;
+  const filename = file.name || 'ai-file.txt';
+  let href = '';
+  let revokeUrl = '';
+  if (file.dataUrl && /^data:/i.test(file.dataUrl)) {
+    try {
+      const {mimeType, base64} = parseDataUrlBrowser(file.dataUrl, file.type || 'application/octet-stream');
+      const bin = atob(base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], {type: mimeType});
+      revokeUrl = URL.createObjectURL(blob);
+      href = revokeUrl;
+    } catch {
+      href = file.dataUrl;
+    }
+  } else if (typeof file.textContent === 'string' && file.textContent) {
+    const blob = new Blob([file.textContent], {type: file.type || 'text/plain;charset=utf-8'});
+    revokeUrl = URL.createObjectURL(blob);
+    href = revokeUrl;
+  } else if (file.sourceUrl) {
+    window.open?.(file.sourceUrl, '_blank', 'noopener');
+    return;
+  } else {
+    return status('此檔案原檔已於重整後清除，請於原 AI 分頁下載');
+  }
+  const a = node('a');
+  a.href = href;
+  a.download = filename;
+  a.click();
+  if (revokeUrl) setTimeout(() => URL.revokeObjectURL(revokeUrl), 2500);
+  status('已開始下載：' + filename);
+}
+
+let activeModalFile = null;
+function openFileModal(file) {
+  if (!file) return;
+  activeModalFile = file;
+  const dlg = $('fileModal');
+  if (!dlg || typeof dlg.showModal !== 'function') {
+    downloadFileData(file);
+    return;
+  }
+  if ($('fileModalTitle')) $('fileModalTitle').textContent = (file.name || '檔案預覽') + (file.size ? '（' + formatBytes(file.size) + '）' : '');
+  if ($('fileModalBody')) $('fileModalBody').textContent = file.textContent || '（此檔案非純文字格式，請按右上角下載檢視）';
+  dlg.showModal();
+}
+
+function extractInlineDeliverableFiles(text, fromAi) {
+  const out = [];
+  if (!text || typeof text !== 'string') return {files: out, cleanedText: text || ''};
+  const re = /<<<FILE:([^>\r\n]{1,100})>>>\r?\n([\s\S]*?)\r?\n<<<END_FILE>>>/g;
+  let cleaned = text;
+  let m;
+  while ((m = re.exec(text)) !== null && out.length < 4) {
+    const name = m[1].trim().replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim();
+    const content = m[2];
+    if (!name || !content.trim()) continue;
+    const mime = /\.md$/i.test(name) ? 'text/markdown;charset=utf-8'
+      : /\.json$/i.test(name) ? 'application/json;charset=utf-8'
+      : /\.csv$/i.test(name) ? 'text/csv;charset=utf-8'
+      : /\.html?$/i.test(name) ? 'text/html;charset=utf-8'
+      : 'text/plain;charset=utf-8';
+    const dataUrl = textToUtf8DataUrl(content, mime);
+    out.push({
+      id: uuid(),
+      name,
+      type: mime,
+      size: typeof Blob === 'function' ? new Blob([content]).size : content.length,
+      dataUrl,
+      textContent: content.slice(0, 25000),
+      fromAi
+    });
+  }
+  if (out.length) {
+    cleaned = text.replace(re, (_, rawName) => '（已封裝為可下載交付檔案：**' + rawName.trim() + '**）').trim();
+  }
+  return {files: out, cleanedText: cleaned};
+}
+
+function getPendingFilesForAi(run, ai) {
+  if (!run) return [];
+  if (Array.isArray(run.sharedFiles) && run.sharedFiles.length) {
+    const sent = new Set(Array.isArray(run.sentFileIds?.[ai]) ? run.sentFileIds[ai] : []);
+    // 優先傳遞此 AI 尚未收過的新檔案（包含使用者初始附檔與前一位 AI 剛產出的檔案，排除自己剛產出的）
+    const pendingList = run.sharedFiles.filter(f =>
+      f && (f.dataUrl || f.textContent) && f.fromAi !== ai && !sent.has(f.id)
+    );
+    return pendingList.slice(-4);
+  }
+  // 向下相容舊版 checkpoint
+  const shouldAttach = Array.isArray(run.files) && run.files.length > 0 && !run.filesSent?.[ai];
+  return shouldAttach ? run.files.filter(f => f?.dataUrl || f?.textContent).slice(0, 4) : [];
+}
+
+function markFilesSentToAi(run, ai, sentList) {
+  if (!run || !Array.isArray(sentList) || !sentList.length) return;
+  run.filesSent = run.filesSent || {};
+  run.filesSent[ai] = true;
+  run.sentFileIds = run.sentFileIds || {};
+  const set = new Set(Array.isArray(run.sentFileIds[ai]) ? run.sentFileIds[ai] : []);
+  for (const f of sentList) {
+    if (f?.id) set.add(f.id);
+  }
+  run.sentFileIds[ai] = [...set];
+}
+
 function getPendingImagesForAi(run, ai) {
   if (!run) return [];
   if (Array.isArray(run.sharedImages) && run.sharedImages.length) {
@@ -2692,14 +2919,37 @@ function promptFor(run, ai, round, options = {}) {
       [...new Set(relayAiImgs.map(i => i.fromAi))].join('、') +
       ' 剛生成的 ' + relayAiImgs.length + ' 張圖片，請直接檢視圖片並評論、延續或提出修正建議。'
     : '';
+  const relayAiFiles = Array.isArray(options.relayFiles)
+    ? options.relayFiles.filter(f => f && f.fromAi && f.fromAi !== '你')
+    : [];
+  let relayFileNote = '';
+  if (relayAiFiles.length) {
+    const makers = [...new Set(relayAiFiles.map(f => f.fromAi))].join('、');
+    const namesStr = relayAiFiles.map(f => f.name).join('、');
+    relayFileNote = '\n\n【AI 產出檔案接力】本次隨訊附上由 ' + makers +
+      ' 剛產出的 ' + relayAiFiles.length + ' 個檔案（' + namesStr + '），請直接檢視檔案內容並延續處理或提出修正建議。';
+    if (includeFileText) {
+      let rem = 6000;
+      const excerpts = [];
+      for (const rf of relayAiFiles) {
+        if (!rf.textContent || rem <= 200) continue;
+        const take = Math.min(3500, rem);
+        const part = rf.textContent.slice(0, take);
+        rem -= part.length;
+        excerpts.push('《' + rf.name + '》\n' + part + (rf.textContent.length > take ? '\n…（內容已截斷）' : ''));
+      }
+      if (excerpts.length) relayFileNote += '\n\n' + excerpts.join('\n\n');
+    }
+  }
+  const relayNotes = relayImgNote + relayFileNote;
 
   if (run.flow === 'independent') {
     if (isContinued) {
       const bgUpdate = prevState.lastBackground !== bg ? '\n\n【專案背景／決策備註更新】\n' + bg : '';
       return '接續我們的對話，請以繁體中文獨立回答以下新問題。' + guide +
-        '\n\n新問題：' + run.question + attachmentBlock + relayImgNote + bgUpdate;
+        '\n\n新問題：' + run.question + attachmentBlock + relayNotes + bgUpdate;
     }
-    return '請以繁體中文獨立回答以下問題。' + guide + '\n\n問題：' + run.question + attachmentBlock + relayImgNote + '\n\n' + bg;
+    return '請以繁體中文獨立回答以下問題。' + guide + '\n\n問題：' + run.question + attachmentBlock + relayNotes + '\n\n' + bg;
   }
 
   const plainRelay = Boolean(options.plainRelay);
@@ -2709,7 +2959,7 @@ function promptFor(run, ai, round, options = {}) {
     const bgUpdate = prevState.lastBackground !== bg ? '\n\n【專案背景／決策備註已更新】\n' + bg : '';
     return '接續我們在《共鳴》的同一個討論，目前進入第 ' + round + ' 輪回應。' +
       '你原本的記憶仍保留在上方對話中，以下只提供你上次發言後的新進展。請以繁體中文回應並修正或補充你的判斷。' + guide +
-      attachmentBlock + relayImgNote + bgUpdate +
+      attachmentBlock + relayNotes + bgUpdate +
       '\n\n自你上次發言後的新進展：\n' + (deltaBlock || ('使用者：' + run.question));
   }
 
@@ -2717,7 +2967,7 @@ function promptFor(run, ai, round, options = {}) {
   const context = formatMessagesWithinBudget(priorMsgs, MAX_CONTEXT_CHARS, {plain: plainRelay});
   return '你是《共鳴》的平等討論參與者 ' + ai + '。請以繁體中文提出判斷，回應已有觀點與理由。' + guide +
     ' 目前為第 ' + round + ' 輪，最終決策由使用者做出。\n\n問題：' +
-    run.question + attachmentBlock + relayImgNote + '\n\n' + bg + '\n\n討論紀錄：\n' + (context || '尚無其他意見');
+    run.question + attachmentBlock + relayNotes + '\n\n' + bg + '\n\n討論紀錄：\n' + (context || '尚無其他意見');
 }
 
 function buildApiHistory(r, ai, run) {
@@ -2873,11 +3123,11 @@ async function runOfficialApiTurn(r, run, turn) {
     '\n' + backgroundText(r);
   const apiMessages = buildApiHistory(r, turn.ai, run);
   const pendingImages = getPendingImagesForAi(run, turn.ai);
-  // API 回合使用乾淨正文（不加 〔共鳴回合 UUID〕），並自動附上文字檔內容與最新 AI 生成圖
-  const prompt = turn.prompt || promptFor(run, turn.ai, turn.round, {continued: false, includeFileText: true, relayImages: pendingImages});
-  const shouldAttachFiles = Array.isArray(run.files) && run.files.length > 0 && !run.filesSent?.[turn.ai];
+  const pendingFiles = getPendingFilesForAi(run, turn.ai);
+  // API 回合使用乾淨正文（不加 〔共鳴回合 UUID〕），並自動附上文字檔內容、AI 產出檔案與最新 AI 生成圖
+  const prompt = turn.prompt || promptFor(run, turn.ai, turn.round, {continued: false, includeFileText: true, relayImages: pendingImages, relayFiles: pendingFiles});
   const images = pendingImages.map(({name, type, dataUrl}) => ({name, type, dataUrl}));
-  const files = shouldAttachFiles ? run.files.filter(f => f.dataUrl).map(({name, type, dataUrl}) => ({name, type, dataUrl})) : [];
+  const files = pendingFiles.filter(f => f.dataUrl).map(({name, type, dataUrl}) => ({name, type, dataUrl}));
   const payload = {ai: turn.ai, apiKey, model, prompt, systemPrompt, apiMessages, images, files};
 
   status('正在透過官方 API 呼叫 ' + turn.ai + '（' + model + '）' + (images.length ? '（附 ' + images.length + ' 張圖）' : '') + '…');
@@ -2888,10 +3138,7 @@ async function runOfficialApiTurn(r, run, turn) {
     result = await callOfficialApiDirect(payload);
   }
   if (pendingImages.length) markImagesSentToAi(run, turn.ai, pendingImages);
-  if (shouldAttachFiles) {
-    run.filesSent = run.filesSent || {};
-    run.filesSent[turn.ai] = true;
-  }
+  if (pendingFiles.length) markFilesSentToAi(run, turn.ai, pendingFiles);
   return result;
 }
 
@@ -2924,7 +3171,7 @@ function showManual(message) {
   $('manualHint').textContent = message;
   $('promptPreview').value = turn.prompt || '';
 }
-function collect(text, source, conversationUrl = '', rawImages = []) {
+function collect(text, source, conversationUrl = '', rawImages = [], rawFiles = []) {
   const r = room(), run = data.run, turn = run.current;
   const capturedImages = Array.isArray(rawImages)
     ? rawImages
@@ -2940,13 +3187,44 @@ function collect(text, source, conversationUrl = '', rawImages = []) {
           fromAi: turn.ai
         }))
     : [];
-  const cleanedText = stripCapturedPrivateImageMarkdown(text, capturedImages) ||
-    (capturedImages.length ? '（已生成 ' + capturedImages.length + ' 張圖片）' : text);
+  const inlineParsed = extractInlineDeliverableFiles(text, turn.ai);
+  const combinedRawFiles = [
+    ...(Array.isArray(rawFiles) ? rawFiles : []),
+    ...inlineParsed.files
+  ];
+  const seenFileNames = new Set();
+  const capturedFiles = [];
+  for (let idx = 0; idx < combinedRawFiles.length && capturedFiles.length < 4; idx++) {
+    const f = combinedRawFiles[idx];
+    if (!f || (!f.dataUrl && !f.textContent && !f.sourceUrl)) continue;
+    const fname = String(f.name || (turn.ai.toLowerCase() + '-file-' + (idx + 1) + '.txt')).slice(0, 110);
+    if (seenFileNames.has(fname)) continue;
+    seenFileNames.add(fname);
+    const dataUrl = f.dataUrl || (f.textContent ? textToUtf8DataUrl(f.textContent, f.type || 'text/plain;charset=utf-8') : '');
+    capturedFiles.push({
+      id: f.id || uuid(),
+      name: fname,
+      type: f.type || 'application/octet-stream',
+      size: Number(f.size) || (f.textContent ? f.textContent.length : 0),
+      lastModified: Number(f.lastModified) || Date.now(),
+      attachedAt: Date.now(),
+      dataUrl,
+      textContent: typeof f.textContent === 'string' ? f.textContent.slice(0, 25000) : '',
+      sourceUrl: f.sourceUrl || '',
+      fromAi: turn.ai
+    });
+  }
+  const baseText = inlineParsed.cleanedText;
+  const cleanedText = stripCapturedPrivateImageMarkdown(baseText, capturedImages) ||
+    (capturedFiles.length
+      ? ('（已產出 ' + capturedFiles.length + ' 個檔案：' + capturedFiles.map(f => f.name).join('、') + '）')
+      : (capturedImages.length ? '（已生成 ' + capturedImages.length + ' 張圖片）' : baseText));
   if (!r.messages.some(m => m.job === turn.job)) {
     const msg = {
       ai: turn.ai, round: turn.round, text: cleanedText, source, job: turn.job, prompt: turn.prompt
     };
     if (capturedImages.length) msg.images = capturedImages;
+    if (capturedFiles.length) msg.files = capturedFiles;
     r.messages.push(msg);
     touchRoom(r);
   }
@@ -2960,6 +3238,16 @@ function collect(text, source, conversationUrl = '', rawImages = []) {
     }
     markImagesSentToAi(run, turn.ai, capturedImages);
   }
+  // 將本次 AI 產出的檔案放入本場討論共享檔案池，讓後續接話的其他 AI 自動收到檔案接力交付！
+  if (capturedFiles.length) {
+    run.sharedFiles = Array.isArray(run.sharedFiles) ? run.sharedFiles : [];
+    for (const f of capturedFiles) {
+      if (!run.sharedFiles.some(x => x.id === f.id)) {
+        run.sharedFiles.push(f);
+      }
+    }
+    markFilesSentToAi(run, turn.ai, capturedFiles);
+  }
   r.aiState = normalizeAiState(r.aiState);
   const prev = r.aiState[turn.ai] || {lastSyncedCount: 0, conversationUrl: '', lastBackground: ''};
   r.aiState[turn.ai] = {
@@ -2972,6 +3260,8 @@ function collect(text, source, conversationUrl = '', rawImages = []) {
   };
   run.index++;
   run.current = null;
+  manualFiles = [];
+  if ($('manualFileHint')) $('manualFileHint').textContent = '';
   save();
   $('reply').value = '';
   $('manual').hidden = true;
@@ -3094,12 +3384,23 @@ async function processRun() {
         const inExistingChat = Boolean(probedPath);
         const isContinued = Boolean(wantReuse && prevState && prevState.lastSyncedCount > 0 && inExistingChat);
         const pendingImages = getPendingImagesForAi(run, turn.ai);
-        const shouldAttachFiles = Array.isArray(run.files) && run.files.length > 0 && !run.filesSent?.[turn.ai];
-        const uploadableFiles = shouldAttachFiles ? run.files.filter(f => f.dataUrl) : [];
+        const pendingFiles = getPendingFilesForAi(run, turn.ai);
+        const uploadableFiles = pendingFiles
+          .map(f => ({
+            ...f,
+            dataUrl: f.dataUrl || (f.textContent ? textToUtf8DataUrl(f.textContent, f.type || 'text/plain;charset=utf-8') : '')
+          }))
+          .filter(f => f.dataUrl);
         if (!turn.prompt) {
           // 網頁版轉傳自動將先前 AI 回覆轉為乾淨純文字（共鳴畫面仍保留圖文並茂與表格），避免富文本編輯器轉譯落差
           turn.prompt = '〔共鳴回合 ' + turn.job + '〕\n' +
-            promptFor(run, turn.ai, turn.round, {continued: isContinued, includeFileText: uploadableFiles.length === 0, plainRelay: true, relayImages: pendingImages});
+            promptFor(run, turn.ai, turn.round, {
+              continued: isContinued,
+              includeFileText: uploadableFiles.length === 0,
+              plainRelay: true,
+              relayImages: pendingImages,
+              relayFiles: pendingFiles
+            });
         }
         turn.stage = 'sending';
         save();
@@ -3124,10 +3425,7 @@ async function processRun() {
         const result = await rpc('send', sendPayload, timeoutMs);
         if (!active()) break;
         if (pendingImages.length) markImagesSentToAi(run, turn.ai, pendingImages);
-        if (shouldAttachFiles) {
-          run.filesSent = run.filesSent || {};
-          run.filesSent[turn.ai] = true;
-        }
+        if (pendingFiles.length) markFilesSentToAi(run, turn.ai, pendingFiles);
         turn.stage = result.state === 'sent' ? 'sent' : 'sending';
         const attachDiag = result.diagnostic?.attach;
         save();
@@ -3155,8 +3453,13 @@ async function processRun() {
         }[result.state] || '等待回答'));
         if (result.state === 'complete') {
           const returnedImages = Array.isArray(result.images) ? result.images : [];
-          if (!result.text?.trim() && !returnedImages.length) throw Error('讀回內容為空，請手動確認');
-          collect(result.text || '', returnedImages.length ? ('自動讀回 · 含 ' + returnedImages.length + ' 張圖') : '自動讀回', result.conversationUrl || '', returnedImages);
+          const returnedFiles = Array.isArray(result.files) ? result.files : [];
+          if (!result.text?.trim() && !returnedImages.length && !returnedFiles.length) throw Error('讀回內容為空，請手動確認');
+          const badges = [];
+          if (returnedImages.length) badges.push(returnedImages.length + ' 張圖');
+          if (returnedFiles.length) badges.push(returnedFiles.length + ' 個檔案');
+          const srcLabel = badges.length ? ('自動讀回 · 含 ' + badges.join('、')) : '自動讀回';
+          collect(result.text || '', srcLabel, result.conversationUrl || '', returnedImages, returnedFiles);
           break;
         }
         if (result.reason) status(turn.ai + ' · ' + ({
@@ -3390,15 +3693,16 @@ function startRoomDiscussion(targetRoom, rawQuestion, options = {}) {
     if (r.flow === 'return' && r.participants.length > 1) queue.push({ai: r.participants[0], round: rounds + 1});
     const urlsSnapshot = fromSchedule ? [] : draftUrls.map(({url, title, text, fetched}) => ({url, title, text, fetched}));
     const imagesSnapshot = fromSchedule ? [] : draftImages.map(({name, type, dataUrl, thumbUrl}) => ({id: uuid(), name, type, dataUrl, thumbUrl, fromAi: '你'}));
-    const filesSnapshot = fromSchedule ? [] : draftFiles.map(({name, type, size, lastModified, attachedAt, dataUrl, textContent}) => ({name, type, size, lastModified, attachedAt, dataUrl, textContent}));
+    const filesSnapshot = fromSchedule ? [] : draftFiles.map(({id, name, type, size, lastModified, attachedAt, dataUrl, textContent}) => ({id: id || uuid(), name, type, size, lastModified, attachedAt, dataUrl, textContent, fromAi: '你'}));
     if (!r.sessionId) r.sessionId = uuid();
     const workspace = r.reuseChats ? r.sessionId : uuid();
     const userMsgIndex = r.messages.length;
     data.run = {
       roomId: r.id, workspace, question, flow: r.flow, mode: computeAggregateMode(r), queue, index: 0,
       initialCount: r.messages.length, userMsgIndex, history: r.messages.slice(-8), tabs: {}, current: null, paused: false,
-      urls: urlsSnapshot, images: imagesSnapshot, sharedImages: imagesSnapshot.map(i => ({...i})), files: filesSnapshot,
-      imagesSent: {}, sentImageIds: {}, filesSent: {}, fromSchedule
+      urls: urlsSnapshot, images: imagesSnapshot, sharedImages: imagesSnapshot.map(i => ({...i})),
+      files: filesSnapshot, sharedFiles: filesSnapshot.map(f => ({...f})),
+      imagesSent: {}, sentImageIds: {}, filesSent: {}, sentFileIds: {}, fromSchedule
     };
     r.messages.push({
       ai: '你', text: question,
@@ -3458,11 +3762,48 @@ $('finish').onclick = () => {
 };
 $('accept').onclick = () => {
   const text = $('reply').value.trim();
-  if (working || !data.run?.current || !text) return;
+  if (working || !data.run?.current || (!text && !manualFiles.length)) return;
   const label = data.run.current.mode === 'manual' ? '安全手動' : '手動貼回';
-  collect(text, label);
+  const fullLabel = manualFiles.length ? (label + ' · 含 ' + manualFiles.length + ' 個檔案') : label;
+  collect(text, fullLabel, '', [], manualFiles);
   processRun();
 };
+if ($('manualFileInput')) {
+  $('manualFileInput').onchange = async () => {
+    const picked = [...($('manualFileInput').files || [])].slice(0, 4);
+    $('manualFileInput').value = '';
+    if (!picked.length) return;
+    const loaded = [];
+    for (const file of picked) {
+      if (file.size > 10 * 1024 * 1024) {
+        status('檔案「' + file.name + '」超過 10 MB 上限，已略過');
+        continue;
+      }
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        let textContent = '';
+        if (isTextLikeFile(file) && file.size <= 2 * 1024 * 1024) {
+          try { textContent = (await file.text()).slice(0, 25000); } catch {}
+        }
+        loaded.push({
+          id: uuid(),
+          name: file.name,
+          type: file.type || 'application/octet-stream',
+          size: file.size || 0,
+          lastModified: file.lastModified || Date.now(),
+          dataUrl,
+          textContent
+        });
+      } catch {}
+    }
+    manualFiles = [...manualFiles, ...loaded].slice(0, 4);
+    if ($('manualFileHint')) {
+      $('manualFileHint').textContent = manualFiles.length
+        ? ('已補附 ' + manualFiles.length + ' 個檔案：' + manualFiles.map(f => f.name).join('、'))
+        : '';
+    }
+  };
+}
 $('visit').onclick = async () => {
   const turn = data.run?.current;
   if (!turn) return;
@@ -3965,6 +4306,12 @@ $('import').onchange = async () => {
 if ($('imgModalClose')) $('imgModalClose').onclick = () => $('imgModal')?.close?.();
 if ($('imgModal')?.addEventListener) {
   $('imgModal').addEventListener('click', e => { if (e.target === $('imgModal')) $('imgModal')?.close?.(); });
+}
+if ($('fileModalClose')) $('fileModalClose').onclick = () => $('fileModal')?.close?.();
+if ($('fileModalCopy')) $('fileModalCopy').onclick = () => copyText(activeModalFile?.textContent || '', '已複製檔案內容');
+if ($('fileModalDownload')) $('fileModalDownload').onclick = () => downloadFileData(activeModalFile);
+if ($('fileModal')?.addEventListener) {
+  $('fileModal').addEventListener('click', e => { if (e.target === $('fileModal')) $('fileModal')?.close?.(); });
 }
 if ($('roomMenuPin')) {
   $('roomMenuPin').onclick = () => {

@@ -1019,7 +1019,8 @@ export async function runPageAction(m) {
         t.includes('常駐知識庫與 MCP 資料（所有參與 AI 共享）：') ||
         t.includes('【常駐參考網址：') ||
         t.includes('【最新附加檔案正文：') ||
-        t.includes('【AI 生成圖片接力】')) {
+        t.includes('【AI 生成圖片接力】') ||
+        t.includes('【AI 產出檔案接力】')) {
       return true;
     }
     // 終極防呆：若候選文字（含移除自動連結 [url](url) 與 Markdown 符號後）完全屬於本回合提示詞子字串，
@@ -1304,6 +1305,268 @@ export async function runPageAction(m) {
       }
     }
     return {images: captured};
+  }
+
+  const DELIVERABLE_FILE_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf|pdf|docx|doc|xlsx|xls|pptx|ppt|zip|tar|gz|epub|ics|odt|ods|odp)$/i;
+  const TEXT_LIKE_FILE_EXT_RE = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|sql|sh|bat|ps1|ini|toml|log|srt|svg|rtf)$/i;
+
+  function isTextLikeFileMeta(name, mime) {
+    const t = String(mime || '').toLowerCase();
+    if (t.startsWith('text/') || t.includes('json') || t.includes('xml') || t.includes('javascript') || t.includes('yaml') || t.includes('csv')) {
+      return true;
+    }
+    return TEXT_LIKE_FILE_EXT_RE.test(String(name || '').trim());
+  }
+
+  function sanitizeFilename(raw, fallback = 'ai-file.txt') {
+    const clean = String(raw || '')
+      .replace(/[\\/:*?"<>|\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 110);
+    return clean || fallback;
+  }
+
+  function inferFileName(href, downloadAttr, labelText, idx) {
+    const fb = 'ai-file-' + (idx + 1) + '.txt';
+    if (downloadAttr && downloadAttr.trim()) return sanitizeFilename(downloadAttr, fb);
+    const rawHref = String(href || '').trim();
+    if (/^sandbox:/i.test(rawHref)) {
+      const seg = rawHref.split('/').pop()?.split('?')[0] || '';
+      try { const dec = decodeURIComponent(seg); if (dec) return sanitizeFilename(dec, fb); } catch { if (seg) return sanitizeFilename(seg, fb); }
+    }
+    try {
+      const u = new URL(rawHref, location.href);
+      const qName = u.searchParams.get('filename') || u.searchParams.get('name') || u.searchParams.get('file');
+      if (qName) return sanitizeFilename(qName, fb);
+      const seg = u.pathname.split('/').pop() || '';
+      const dec = decodeURIComponent(seg);
+      if (DELIVERABLE_FILE_EXT_RE.test(dec)) return sanitizeFilename(dec, fb);
+    } catch {}
+    const lbl = String(labelText || '').trim();
+    if (lbl && lbl.length <= 120 && DELIVERABLE_FILE_EXT_RE.test(lbl)) {
+      return sanitizeFilename(lbl, fb);
+    }
+    const extMatch = lbl.match(/[\w\u4e00-\u9fff()._-]+\.(?:txt|md|csv|tsv|json|xml|yaml|yml|html|css|js|ts|py|sql|pdf|docx|doc|xlsx|xls|pptx|ppt|zip|rtf|srt|svg|epub)/i);
+    if (extMatch) return sanitizeFilename(extMatch[0], fb);
+    return fb;
+  }
+
+  function isPlatformFileUrl(href, hasDownloadAttr, labelText) {
+    const raw = String(href || '').trim();
+    if (!raw) return false;
+    if (/^sandbox:/i.test(raw)) return true;
+    if (/^blob:/i.test(raw)) return true;
+    if (/^data:/i.test(raw)) {
+      // 略過內嵌點陣圖（已由圖片擷取處理），保留檔案與 SVG
+      return !/^data:image\/(?!svg)/i.test(raw);
+    }
+    if (!/^https?:\/\//i.test(raw)) return false;
+    if (hasDownloadAttr) return true;
+    // 明確 AI 平台檔案下載端點（排除一般外部引用連結）
+    if (/(?:files\.oaiusercontent\.com|oaiusercontent\.com\/files|chatgpt\.com\/backend-api\/(?:estuary\/content|files\/|conversation\/[^/]+\/interpreter\/download)|claude\.ai\/api\/[^?#]*\/(?:files|download)|response-content-disposition=attachment)/i.test(raw)) {
+      // 若網址看起來純粹是圖片且無非圖片檔名，交給圖片擷取處理
+      if (/\.(?:png|jpe?g|webp|gif)(?:[?#]|$)/i.test(raw) && !DELIVERABLE_FILE_EXT_RE.test(labelText || '')) {
+        return false;
+      }
+      return true;
+    }
+    if (/googleusercontent\.com/i.test(raw) && (DELIVERABLE_FILE_EXT_RE.test(raw) || DELIVERABLE_FILE_EXT_RE.test(labelText || ''))) {
+      return true;
+    }
+    return false;
+  }
+
+  function collectAnswerFiles(answer) {
+    const scope = findAnswerContainer(answer) || answer;
+    if (!scope) return {files: [], signature: ''};
+    const scopes = [scope];
+    // Claude 側邊 Artifact 面板若有可下載連結，一併納入掃描
+    if (host === 'claude.ai') {
+      const artifactPanels = query('[data-testid*="artifact" i], [class*="artifact-panel" i], [class*="ArtifactPanel" i]').filter(visible);
+      for (const p of artifactPanels) {
+        if (!scopes.includes(p)) scopes.push(p);
+      }
+    }
+    const found = [];
+    const seen = new Set();
+    for (const sc of scopes) {
+      const anchors = queryIn(sc, 'a[href], a[download]').filter(visible);
+      for (const a of anchors) {
+        const href = (a.getAttribute?.('href') || a.href || '').trim();
+        const dlAttr = a.getAttribute?.('download');
+        const hasDownloadAttr = dlAttr !== null && dlAttr !== undefined;
+        const label = (a.innerText || a.textContent || a.getAttribute?.('aria-label') || a.getAttribute?.('title') || '').trim();
+        if (!isPlatformFileUrl(href, hasDownloadAttr, label)) continue;
+        // 避免抓到原本在回答內的圖片燈箱連結（若連結內只有大圖且非明確下載檔）
+        if (!hasDownloadAttr && !/^sandbox:/i.test(href) && queryIn(a, 'img').length > 0 && !DELIVERABLE_FILE_EXT_RE.test(label)) {
+          continue;
+        }
+        const name = inferFileName(href, dlAttr || '', label, found.length);
+        const key = (href.startsWith('data:') ? href.slice(0, 96) : href) + '|' + name;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const msgIdHolder = a.closest?.('[data-message-id]') || scope.closest?.('[data-message-id]') || queryIn(scope, '[data-message-id]').at(-1);
+        found.push({
+          kind: /^sandbox:/i.test(href) ? 'sandbox' : 'link',
+          href,
+          sandboxPath: /^sandbox:/i.test(href) ? href.replace(/^sandbox:/i, '') : '',
+          messageId: msgIdHolder?.getAttribute?.('data-message-id') || '',
+          name,
+          label
+        });
+        if (found.length >= 4) break;
+      }
+      if (found.length >= 4) break;
+    }
+    const signature = found.map(f => f.name + '@' + (f.href.startsWith('data:') ? f.href.length : f.href)).join('|');
+    return {files: found, signature};
+  }
+
+  function collectAnswerFilesFromTargets(targets) {
+    const all = [];
+    const seen = new Set();
+    for (const t of targets || []) {
+      const info = collectAnswerFiles(t);
+      for (const f of info.files) {
+        const key = (f.href.startsWith('data:') ? f.href.slice(0, 96) : f.href) + '|' + f.name;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        all.push(f);
+        if (all.length >= 4) break;
+      }
+      if (all.length >= 4) break;
+    }
+    const signature = all.map(f => f.name + '@' + (f.href.startsWith('data:') ? f.href.length : f.href)).join('|');
+    return {files: all, signature};
+  }
+
+  function parseCdFilename(cdHeader) {
+    const h = String(cdHeader || '');
+    const utf8 = h.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+    if (utf8) {
+      try { return sanitizeFilename(decodeURIComponent(utf8[1].trim()), ''); } catch {}
+    }
+    const plain = h.match(/filename\s*=\s*"?([^";\r\n]+)"?/i);
+    if (plain) return sanitizeFilename(plain[1].trim(), '');
+    return '';
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(Error('讀取檔案失敗'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function resolveChatGptSandboxUrl(sandboxPath, messageId) {
+    if (host !== 'chatgpt.com' || !sandboxPath) return '';
+    const convMatch = (location.pathname || '').match(/\/c\/([^/?#]+)/);
+    const convId = convMatch ? convMatch[1] : '';
+    if (!convId) return '';
+    let token = '';
+    try {
+      const ses = await fetch('/api/auth/session', {credentials: 'include'});
+      if (ses.ok) {
+        const j = await ses.json().catch(() => null);
+        if (j?.accessToken) token = j.accessToken;
+      }
+    } catch {}
+    const qs = new URLSearchParams();
+    if (messageId) qs.set('message_id', messageId);
+    qs.set('sandbox_path', sandboxPath);
+    const endpoint = '/backend-api/conversation/' + encodeURIComponent(convId) + '/interpreter/download?' + qs.toString();
+    try {
+      const res = await fetch(endpoint, {
+        credentials: 'include',
+        headers: token ? {Authorization: 'Bearer ' + token} : {}
+      });
+      if (!res.ok) return '';
+      const data = await res.json().catch(() => null);
+      return data?.download_url || data?.url || '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function captureAnswerFiles(targets) {
+    const info = collectAnswerFilesFromTargets(targets);
+    const captured = [];
+    const MAX_FILE_BYTES = 6 * 1024 * 1024;
+    for (const item of info.files) {
+      let fetchUrl = item.href;
+      if (item.kind === 'sandbox') {
+        fetchUrl = await resolveChatGptSandboxUrl(item.sandboxPath, item.messageId);
+        if (!fetchUrl) continue;
+      }
+      // 策略 1：直接就是 data: URL
+      if (/^data:/i.test(fetchUrl)) {
+        try {
+          const res = await fetch(fetchUrl);
+          const blob = await res.blob();
+          if (blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
+            let textContent = '';
+            if (isTextLikeFileMeta(item.name, blob.type) && blob.size <= 1024 * 1024) {
+              try { textContent = (await blob.text()).slice(0, 25000); } catch {}
+            }
+            captured.push({
+              name: item.name,
+              type: blob.type || 'application/octet-stream',
+              size: blob.size,
+              dataUrl: fetchUrl,
+              textContent
+            });
+          }
+        } catch {}
+        continue;
+      }
+      // 策略 2：頁內以含憑證 fetch 下載（適用 blob: 與同源／允許 CORS 的檔案連結）
+      let ok = false;
+      try {
+        const res = await fetch(fetchUrl, {credentials: 'include'});
+        if (res.ok) {
+          const blob = await res.blob();
+          if (blob && blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
+            const cdName = parseCdFilename(res.headers.get('content-disposition'));
+            const finalName = cdName || item.name;
+            const mime = blob.type || res.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream';
+            // 排除誤抓到 HTML 錯誤頁（若目標副檔名不是 html 卻回傳 text/html）
+            if (/^text\/html/i.test(mime) && !/\.html?$/i.test(finalName)) {
+              ok = false;
+            } else {
+              const dataUrl = await blobToDataUrl(blob);
+              let textContent = '';
+              if (isTextLikeFileMeta(finalName, mime) && blob.size <= 1024 * 1024) {
+                try { textContent = (await blob.text()).slice(0, 25000); } catch {}
+              }
+              if (dataUrl && dataUrl.startsWith('data:')) {
+                captured.push({
+                  name: finalName,
+                  type: mime,
+                  size: blob.size,
+                  dataUrl,
+                  textContent,
+                  sourceUrl: /^https?:\/\//i.test(fetchUrl) ? fetchUrl : ''
+                });
+                ok = true;
+              }
+            }
+          }
+        }
+      } catch {}
+      if (ok) continue;
+      // 策略 3：若受 CORS/CSP 限制，交由背景 Service Worker 下載
+      if (/^https?:\/\//i.test(fetchUrl)) {
+        captured.push({
+          name: item.name,
+          sourceUrl: fetchUrl,
+          needsWorkerFetch: true
+        });
+      }
+    }
+    return {files: captured};
   }
 
   function sanitizeExtractedText(raw) {
@@ -2097,7 +2360,9 @@ export async function runPageAction(m) {
       const t = extractText(el);
       if (t.length > 0 && !isDisclaimerText(t) && !isResonancePromptText(t, promptNorm)) return true;
       const md = collectAnswerMedia(el);
-      return md.images.length > 0 || md.pendingCount > 0;
+      if (md.images.length > 0 || md.pendingCount > 0) return true;
+      const fi = collectAnswerFiles(el);
+      return fi.files.length > 0;
     });
     // 去嵌套重複：若多個節點彼此包含，僅保留最外層容器；若同一回合被拆成多個並列回答區塊，依序全部合併以免漏抓前段！
     const distinctAnswers = nonEmptyAnswers.filter(el =>
@@ -2133,6 +2398,7 @@ export async function runPageAction(m) {
     const text = textParts.join('\n\n').trim();
     const answerScope = findAnswerContainer(answer);
     const media = collectAnswerMedia(answer);
+    const fileInfo = collectAnswerFilesFromTargets(targets);
     const hasComplete = completed(answerScope || answer, userTurn);
     const anyStreaming = targets.some(el => isStreaming(findAnswerContainer(el) || el));
     if (anyStreaming || media.pendingCount > 0 || isImageGeneratingInScope(answerScope, hasComplete)) {
@@ -2144,11 +2410,12 @@ export async function runPageAction(m) {
           path: route || '/', anchorMode, answerMode,
           textLen: text.length,
           imageCount: media.images.length,
+          fileCount: fileInfo.files.length,
           pendingImages: media.pendingCount
         }
       };
     }
-    if (!text && media.images.length === 0) {
+    if (!text && media.images.length === 0 && fileInfo.files.length === 0) {
       return {
         state: 'waiting',
         path: route,
@@ -2173,6 +2440,8 @@ export async function runPageAction(m) {
       text,
       imageCount: media.images.length,
       imageSignature: media.signature,
+      fileCount: fileInfo.files.length,
+      fileSignature: fileInfo.signature,
       completeSignal: hasComplete,
       reason: hasComplete ? undefined : 'completion-not-found',
       diagnostic: {
@@ -2182,6 +2451,7 @@ export async function runPageAction(m) {
         answerMode,
         textLen: text.length,
         imageCount: media.images.length,
+        fileCount: fileInfo.files.length,
         answerCount: followingAnswers.length,
         distinctCount: distinctAnswers.length,
         preview: text.slice(0, 24),
@@ -2204,6 +2474,20 @@ export async function runPageAction(m) {
     const answer = withMedia.at(-1) || followingAnswers.at(-1);
     if (!answer) return {images: []};
     return await captureAnswerImages(answer);
+  }
+
+  async function captureFilesForJob(m) {
+    const users = list(config.user);
+    let anchor = users.at(-1);
+    if (!anchor || !hasJob(anchor, m.job)) {
+      anchor = findUserAnchorByJob(m.job);
+    }
+    if (!anchor) return {files: []};
+    const userTurn = liftToUserTurn(anchor);
+    let followingAnswers = listAfter(config.answers, userTurn, m.job);
+    if (!followingAnswers.length) followingAnswers = findFallbackAnswersAfter(userTurn, m.job);
+    if (!followingAnswers.length) return {files: []};
+    return await captureAnswerFiles(followingAnswers);
   }
 
   try {
@@ -2257,6 +2541,7 @@ export async function runPageAction(m) {
     else if (m.action === 'send') result = await send(m);
     else if (m.action === 'poll') result = poll(m);
     else if (m.action === 'captureImages') result = await captureImagesForJob(m);
+    else if (m.action === 'captureFiles') result = await captureFilesForJob(m);
     else if (m.action === 'recover') {
       const latest = list(config.user).at(-1);
       const matched = Boolean((latest && hasJob(latest, m.job)) || findUserAnchorByJob(m.job));
