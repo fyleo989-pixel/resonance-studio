@@ -1564,13 +1564,38 @@ export async function runPageAction(m) {
     return '';
   }
 
-  async function resolveChatGptSandboxUrl(sandboxPath, messageId, token = '', convIdOverride = '', debugLog = null) {
-    if (host !== 'chatgpt.com' || !sandboxPath) return '';
+  function findAnyHttpUrlInObj(obj, depth = 0) {
+    if (!obj || depth > 5) return '';
+    if (typeof obj === 'string') {
+      if (/^https?:\/\//i.test(obj) && !/^https?:\/\/chatgpt\.com\/c\//i.test(obj)) return obj;
+      return '';
+    }
+    if (Array.isArray(obj)) {
+      for (const it of obj) {
+        const hit = findAnyHttpUrlInObj(it, depth + 1);
+        if (hit) return hit;
+      }
+      return '';
+    }
+    if (typeof obj === 'object') {
+      for (const k of ['download_url', 'downloadUrl', 'signed_url', 'signedUrl', 'file_url', 'fileUrl', 'url', 'href']) {
+        if (typeof obj[k] === 'string' && /^https?:\/\//i.test(obj[k])) return obj[k];
+      }
+      for (const v of Object.values(obj)) {
+        const hit = findAnyHttpUrlInObj(v, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return '';
+  }
+
+  async function resolveChatGptSandboxResource(sandboxPath, messageId, fallbackName = 'ai-file.txt', token = '', convIdOverride = '', debugLog = null) {
+    if (host !== 'chatgpt.com' || !sandboxPath) return null;
     const convMatch = (location.pathname || '').match(/\/c\/([^/?#]+)/);
     const convId = convIdOverride || (convMatch ? convMatch[1] : '');
     if (!convId) {
       debugLog?.push('sandbox:no-convId');
-      return '';
+      return null;
     }
     const authToken = token || await getChatGptAuthToken();
     const headers = authToken ? {Authorization: 'Bearer ' + authToken} : {};
@@ -1578,6 +1603,7 @@ export async function runPageAction(m) {
     if (!sandboxPath.startsWith('/mnt/data/')) {
       pathsToTry.push('/mnt/data/' + sandboxPath.replace(/^\/+/, ''));
     }
+    const MAX_FILE_BYTES = 6 * 1024 * 1024;
     for (const sp of pathsToTry) {
       const qs = new URLSearchParams();
       if (messageId) qs.set('message_id', messageId);
@@ -1586,10 +1612,56 @@ export async function runPageAction(m) {
       try {
         const res = await fetch(endpoint, {credentials: 'include', headers});
         if (res.ok) {
-          const data = await res.json().catch(() => null);
-          const url = data?.download_url || data?.url || '';
-          if (url) return url;
-          debugLog?.push('interpreter-ok-no-url:' + sp);
+          const cd = res.headers.get('content-disposition') || '';
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          const isAttachment = /attachment|filename/i.test(cd);
+          // 情境 A：伺服器直接串流回傳檔案本身（非 JSON 或帶有 Content-Disposition 下載標頭）
+          if (isAttachment || !ct.includes('json')) {
+            const blob = await res.blob();
+            if (blob && blob.size > 0 && blob.size <= MAX_FILE_BYTES) {
+              const cdName = parseCdFilename(cd);
+              const finalName = cdName || fallbackName;
+              const mime = blob.type || ct.split(';')[0]?.trim() || 'application/octet-stream';
+              if (!(/^text\/html/i.test(mime) && !/\.html?$/i.test(finalName))) {
+                const dataUrl = await blobToDataUrl(blob);
+                let textContent = '';
+                if (isTextLikeFileMeta(finalName, mime) && blob.size <= 1024 * 1024) {
+                  try { textContent = (await blob.text()).slice(0, 25000); } catch {}
+                }
+                if (dataUrl && dataUrl.startsWith('data:')) {
+                  debugLog?.push('interpreter-direct-ok:' + blob.size);
+                  return {directFile: {name: finalName, type: mime, size: blob.size, dataUrl, textContent}};
+                }
+              }
+            }
+            debugLog?.push('interpreter-nonjson-empty:' + ct.slice(0, 30));
+            continue;
+          }
+          // 情境 B：伺服器回傳 JSON（含 download_url / signed_url / file_id 等欄位）
+          const rawText = await res.text();
+          let data = null;
+          try { data = JSON.parse(rawText); } catch {}
+          if (data && typeof data === 'object') {
+            const url = findAnyHttpUrlInObj(data);
+            if (url) {
+              debugLog?.push('interpreter-url-ok');
+              return {url};
+            }
+            if (typeof data.file_id === 'string' && data.file_id) {
+              return {fileId: data.file_id};
+            }
+            if (/\.json$/i.test(fallbackName) && !('status' in data) && !('detail' in data) && !('error' in data)) {
+              const blob = new Blob([rawText], {type: 'application/json;charset=utf-8'});
+              const dataUrl = await blobToDataUrl(blob);
+              return {directFile: {name: fallbackName, type: 'application/json;charset=utf-8', size: blob.size, dataUrl, textContent: rawText.slice(0, 25000)}};
+            }
+            debugLog?.push('interpreter-json:' + rawText.replace(/\s+/g, ' ').slice(0, 140));
+          } else if (rawText.length > 0 && rawText.length <= MAX_FILE_BYTES) {
+            const blob = new Blob([rawText], {type: 'text/plain;charset=utf-8'});
+            const dataUrl = await blobToDataUrl(blob);
+            debugLog?.push('interpreter-text-ok:' + blob.size);
+            return {directFile: {name: fallbackName, type: 'text/plain;charset=utf-8', size: blob.size, dataUrl, textContent: rawText.slice(0, 25000)}};
+          }
         } else {
           debugLog?.push('interpreter-' + res.status + ':' + sp);
         }
@@ -1597,7 +1669,7 @@ export async function runPageAction(m) {
         debugLog?.push('interpreter-err:' + (e?.message || 'fail'));
       }
     }
-    return '';
+    return null;
   }
 
   async function resolveChatGptFileIdUrl(fileId, convId, token = '', debugLog = null) {
@@ -1859,23 +1931,31 @@ export async function runPageAction(m) {
     if (cgDiscovery && cgDiscovery.entries.length) {
       for (const entry of cgDiscovery.entries) {
         if (captured.length >= 4) break;
-        let url = '';
+        if (capturedNames.has(String(entry.name || '').toLowerCase())) continue;
+        let resolved = null;
         if (entry.kind === 'url') {
-          url = entry.url;
+          resolved = {url: entry.url};
         } else if (entry.kind === 'sandbox') {
-          url = await resolveChatGptSandboxUrl(entry.sandboxPath, entry.messageId, cgDiscovery.token, cgDiscovery.convId, debugLog);
-          if (!url && cgDiscovery.assistantMsgIds?.length) {
+          resolved = await resolveChatGptSandboxResource(entry.sandboxPath, entry.messageId, entry.name, cgDiscovery.token, cgDiscovery.convId, debugLog);
+          if (!resolved && cgDiscovery.assistantMsgIds?.length) {
             for (const aid of [...cgDiscovery.assistantMsgIds].reverse()) {
               if (aid === entry.messageId) continue;
-              url = await resolveChatGptSandboxUrl(entry.sandboxPath, aid, cgDiscovery.token, cgDiscovery.convId, debugLog);
-              if (url) break;
+              resolved = await resolveChatGptSandboxResource(entry.sandboxPath, aid, entry.name, cgDiscovery.token, cgDiscovery.convId, debugLog);
+              if (resolved) break;
             }
           }
         } else if (entry.kind === 'file-id') {
-          url = await resolveChatGptFileIdUrl(entry.fileId, cgDiscovery.convId, cgDiscovery.token, debugLog);
+          const u = await resolveChatGptFileIdUrl(entry.fileId, cgDiscovery.convId, cgDiscovery.token, debugLog);
+          if (u) resolved = {url: u};
         }
-        if (url) {
-          const got = await downloadFromUrl(url, entry.name, cgDiscovery.token);
+        if (resolved?.directFile) {
+          pushCaptured(resolved.directFile);
+        } else if (resolved?.fileId) {
+          const u = await resolveChatGptFileIdUrl(resolved.fileId, cgDiscovery.convId, cgDiscovery.token, debugLog);
+          const got = u ? await downloadFromUrl(u, entry.name, cgDiscovery.token) : null;
+          if (got) pushCaptured(got);
+        } else if (resolved?.url) {
+          const got = await downloadFromUrl(resolved.url, entry.name, cgDiscovery.token);
           if (got) pushCaptured(got);
         }
       }
@@ -1910,9 +1990,19 @@ export async function runPageAction(m) {
         const cid = cgDiscovery?.convId || '';
         const tryMsgIds = [item.messageId, ...(cgDiscovery?.assistantMsgIds || []).slice().reverse(), '']
           .filter((v, i, arr) => arr.indexOf(v) === i);
+        let resolved = null;
         for (const mid of tryMsgIds) {
-          fetchUrl = await resolveChatGptSandboxUrl(item.sandboxPath || ('/mnt/data/' + item.name), mid, tok, cid, debugLog);
-          if (fetchUrl) break;
+          resolved = await resolveChatGptSandboxResource(item.sandboxPath || ('/mnt/data/' + item.name), mid, item.name, tok, cid, debugLog);
+          if (resolved) break;
+        }
+        if (resolved?.directFile) {
+          pushCaptured(resolved.directFile);
+          continue;
+        }
+        if (resolved?.fileId) {
+          fetchUrl = await resolveChatGptFileIdUrl(resolved.fileId, cid, tok, debugLog);
+        } else {
+          fetchUrl = resolved?.url || '';
         }
         if (!fetchUrl) continue;
       }

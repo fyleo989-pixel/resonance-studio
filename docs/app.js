@@ -263,7 +263,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.11.1', steps: localDiagnostics, connector: result.entries
+      website: '0.11.2', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -727,10 +727,10 @@ async function check() {
     connectorVersion = result.version || '';
     const validSemver = /^\d+\.\d+\.\d+/.test(connectorVersion);
     connection = validSemver && compareVersion(connectorVersion, '0.3.3') >= 0;
-    if (connection && compareVersion(connectorVersion, '0.11.1') < 0) {
-      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.11.1 支援 ChatGPT 按鈕式檔案卡片自動下載）';
+    if (connection && compareVersion(connectorVersion, '0.11.2') < 0) {
+      $('connection').textContent = 'Edge 連接器 v' + connectorVersion + ' 已連線（建議更新至 v0.11.2 完成 ChatGPT 檔案內容直抓）';
     } else {
-      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.11.1';
+      $('connection').textContent = connection ? 'Edge 連接器 v' + connectorVersion + ' 已連線' : '請更新 Edge 連接器至 v0.11.2';
     }
     if (connection) {
       refreshTabs(true);
