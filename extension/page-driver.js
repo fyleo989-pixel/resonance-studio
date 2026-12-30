@@ -258,16 +258,17 @@ export async function runPageAction(m) {
         'textarea'
       ],
       user: [
-        '[data-testid*="user-message" i]',
-        '[class*="user-message" i]',
-        '[data-author="user"]'
+        '[data-testid="user-message"]',
+        '[data-author="user"]',
+        '[data-message-author-role="user"]'
       ],
       answers: [
         '[class*="response-content-markdown"]',
+        '[data-testid="assistant-message"]',
         '[data-testid*="assistant-message" i]',
-        '.message-bubble',
         '.markdown',
-        '.prose'
+        '.prose',
+        '.message-bubble'
       ],
       send: [
         'button[type="submit"]',
@@ -1610,6 +1611,37 @@ export async function runPageAction(m) {
       }
     }
 
+    // 階段 4b：ChatGPT 檔案檢視器／Canvas 面板（[data-testid="viewer-header"]）文字擷取
+    if (host === 'chatgpt.com' && found.length < 4) {
+      const viewerHeaders = query('[data-testid="viewer-header"]').filter(visible);
+      for (const vh of viewerHeaders) {
+        const headerText = (vh.innerText || vh.textContent || '').trim();
+        const fname = extractChipFilename(headerText);
+        if (!fname) continue;
+        const panel = vh.closest?.('[role="tabpanel"], [role="dialog"], section, aside') || vh.parentElement;
+        if (!panel) continue;
+        const bodyEl = panel.querySelector?.('pre code, pre, textarea, [role="textbox"], .cm-content, .monaco-editor, .markdown, .prose');
+        const bodyText = (bodyEl?.innerText || bodyEl?.textContent || '').trim();
+        if (bodyText.length >= 10 && STRICT_TEXT_EXT_RE.test(fname)) {
+          const existingIdx = found.findIndex(x => x.name.toLowerCase() === fname.toLowerCase());
+          const entry = {
+            kind: 'artifact-text',
+            href: '',
+            sandboxPath: '',
+            messageId: '',
+            name: fname,
+            label: fname,
+            inlineText: bodyText.slice(0, 250000)
+          };
+          if (existingIdx >= 0) found[existingIdx] = entry;
+          else {
+            seenNames.add(fname.toLowerCase());
+            found.push(entry);
+          }
+        }
+      }
+    }
+
     const signature = found.map(f => f.name + '@' + (f.href ? (f.href.startsWith('data:') ? f.href.length : f.href) : f.kind)).join('|');
     return {files: found, signature};
   }
@@ -2004,16 +2036,32 @@ export async function runPageAction(m) {
       if (!msg) continue;
       const msgId = msg.id || node.id || '';
       const role = msg.author?.role || '?';
+      const rcpt = msg.recipient && msg.recipient !== 'all' ? ('->' + msg.recipient) : '';
       const ct = msg.content?.content_type || '?';
       if (turnShapeSummary.length < 6) {
-        const metaKeys = msg.metadata ? Object.keys(msg.metadata).filter(k => /file|attach|contain|cit|ref|sand|code|agg/i.test(k)).slice(0, 4) : [];
-        turnShapeSummary.push(role + ':' + ct + (metaKeys.length ? '[' + metaKeys.join(',') + ']' : ''));
+        const allMeta = msg.metadata ? Object.keys(msg.metadata).slice(0, 6) : [];
+        turnShapeSummary.push(role + rcpt + ':' + ct + (allMeta.length ? '[' + allMeta.join(',') + ']' : ''));
       }
       if (msg.author?.role === 'assistant') assistantMsgIds.push(msgId);
       scanObj(msg.content, msgId, 0, '');
       scanObj(msg.metadata, msgId, 0, '');
     }
-    if (turnShapeSummary.length) debugLog?.push('tn-shape:' + turnShapeSummary.join('|').slice(0, 140));
+    if (turnShapeSummary.length) debugLog?.push('tn-shape:' + turnShapeSummary.join('|').slice(0, 180));
+    // 若本回合未發現 container_id / cfile_，往整份對話映射中尋找與目標檔名精準吻合的最新容器／檔案指標（僅限非圖片檔）
+    if (containerIds.size === 0 && wantedNames.length > 0 && !entries.some(e => e.kind === 'container-file' || e.kind === 'url')) {
+      const wantedLower = wantedNames.map(w => w.toLowerCase());
+      const recentNodes = allNodes
+        .filter(n => n?.message && n.message.author?.role !== 'user')
+        .sort((a, b) => (b.message?.create_time || 0) - (a.message?.create_time || 0))
+        .slice(0, 40);
+      for (const n of recentNodes) {
+        const raw = JSON.stringify(n.message || '');
+        if (!wantedLower.some(w => raw.toLowerCase().includes(w)) && !/\bcntr_[a-z0-9_-]{6,}\b/i.test(raw)) continue;
+        const msgId = n.message.id || n.id || '';
+        scanObj(n.message.content, msgId, 0, '');
+        scanObj(n.message.metadata, msgId, 0, '');
+      }
+    }
     if (containerIds.size > 0) debugLog?.push('tn-cntr:' + containerIds.size);
 
     // 若找到 container_id 但尚未取得 cfile_，主動向容器檔案清單 API 查詢精準 cfile_ ID
@@ -2287,6 +2335,18 @@ export async function runPageAction(m) {
       }
       // 只保留最內層命中的元素，避免外層大 div 搶先被點到！
       const innermost = hits.filter(el => !hits.some(other => other !== el && containsCrossingShadow(el, other)));
+      const describeChain = node => {
+        const parts = [];
+        let cur = node;
+        for (let d = 0; d < 4 && cur && cur !== document.body; d++) {
+          const t = (cur.tagName || '').toLowerCase();
+          const role = cur.getAttribute?.('role');
+          const href = cur.getAttribute?.('href');
+          parts.push(t + (role ? '[' + role + ']' : '') + (href ? '(href)' : ''));
+          cur = parentCrossingShadow(cur);
+        }
+        return parts.join('<');
+      };
       for (const el of innermost) {
         const anc = el.closest?.('a, button, [role="button"]');
         let clickable = el;
@@ -2294,15 +2354,35 @@ export async function runPageAction(m) {
           const ancText = (anc.innerText || anc.textContent || anc.getAttribute?.('aria-label') || '').trim();
           const ancAria = (anc.getAttribute?.('aria-label') || anc.getAttribute?.('title') || '').trim();
           const badAria = /(?:download\s*image|下載圖片|下载图片|copy|複製|复制)/i.test(ancAria);
-          if (!badAria && ancText.length <= 240 && ancText.toLowerCase().includes(targetName)) {
+          if (!badAria && ancText.length <= 360 && ancText.toLowerCase().includes(targetName)) {
             clickable = anc;
+          }
+        }
+        // 若無標準 a/button 祖先，往上最多找 3 層檢查是否有 cursor:pointer 或 tabindex 的卡片容器，或卡片內的獨立下載鈕
+        if (clickable === el) {
+          let cur = parentCrossingShadow(el);
+          for (let depth = 0; depth < 3 && cur && cur !== scope && cur !== document.body; depth++) {
+            if (hasLargeImg(cur)) break;
+            const cText = (cur.innerText || cur.textContent || '').trim();
+            if (cText.length > 320) break;
+            const dlBtn = queryIn(cur, 'a[download], button[aria-label*="Download" i], button[aria-label*="下載"], button[aria-label*="下载"], a[href^="sandbox:"]').find(b => visible(b) && !hasLargeImg(b));
+            if (dlBtn) { clickable = dlBtn; break; }
+            try {
+              const st = typeof getComputedStyle === 'function' ? getComputedStyle(cur) : null;
+              if (st?.cursor === 'pointer' || cur.hasAttribute?.('tabindex')) {
+                clickable = cur;
+                break;
+              }
+            } catch {}
+            cur = parentCrossingShadow(cur);
           }
         }
         const href = (clickable.getAttribute?.('href') || '').trim();
         const tag = clickable.tagName?.toLowerCase() || '';
-        const score = (/^sandbox:/i.test(href) || clickable.hasAttribute?.('download')) ? 3
-          : (tag === 'a' || tag === 'button' || clickable.getAttribute?.('role') === 'button') ? 2 : 1;
-        matchedTargets.push({clickable, score, tag});
+        const score = (/^sandbox:/i.test(href) || clickable.hasAttribute?.('download')) ? 4
+          : (tag === 'a' || tag === 'button' || clickable.getAttribute?.('role') === 'button') ? 3
+          : (clickable !== el) ? 2 : 1;
+        matchedTargets.push({clickable, score, tag, chain: describeChain(el)});
       }
     }
     matchedTargets.sort((a, b) => b.score - a.score);
@@ -2311,11 +2391,13 @@ export async function runPageAction(m) {
       if (hasLargeImg(clickable)) continue;
       try {
         const textPreview = (clickable.innerText || clickable.textContent || clickable.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        try { clickable.dispatchEvent(new MouseEvent('pointerdown', {bubbles: true, cancelable: true})); } catch {}
         clickable.click();
         return {
           clicked: true,
           tag: item.tag,
           role: clickable.getAttribute?.('role') || '',
+          chain: item.chain,
           textPreview
         };
       } catch {}
@@ -3095,33 +3177,52 @@ export async function runPageAction(m) {
     if (m.bound && !isProvisional(m.bound) && route !== m.bound) {
       throw Error('分頁切換了對話，請回到原對話後繼續讀回（原：' + m.bound + '，現：' + (route || '/') + '）');
     }
-    const users = list(config.user);
+    const rawUsers = list(config.user);
+    // 嵌套與空動作列去重：避免同一則使用者訊息的子節點（如 user-message-actions）被誤認為「本回合後出現了另一則訊息」
+    const users = rawUsers.filter(el => {
+      if (rawUsers.some(other => other !== el && containsCrossingShadow(other, el))) return false;
+      const txt = normal(el.innerText || el.textContent || '');
+      return txt.length > 0;
+    });
     let anchor = users.at(-1);
     let anchorMode = 'selector';
     if (!anchor || !hasJob(anchor, m.job)) {
-      if (users.some(el => hasJob(el, m.job))) throw Error('本回合後出現了另一則訊息，請手動接管');
-      const fallbackAnchor = findUserAnchorByJob(m.job);
-      if (fallbackAnchor) {
-        anchor = fallbackAnchor;
-        anchorMode = 'job-fallback';
+      const jobUserIdx = users.findLastIndex ? users.findLastIndex(el => hasJob(el, m.job))
+        : (() => { for (let i = users.length - 1; i >= 0; i--) if (hasJob(users[i], m.job)) return i; return -1; })();
+      if (jobUserIdx >= 0) {
+        const jobUser = users[jobUserIdx];
+        const laterRealUsers = users.slice(jobUserIdx + 1).filter(el =>
+          !containsCrossingShadow(jobUser, el) && !containsCrossingShadow(el, jobUser) &&
+          !isFooterOrDisclaimer(el) && normal(el.innerText || el.textContent || '').length > 0
+        );
+        if (laterRealUsers.length > 0) {
+          throw Error('本回合後出現了另一則訊息，請手動接管');
+        }
+        anchor = jobUser;
       } else {
-        const rawUserCount = config.user.reduce((sum, s) => sum + query(s).length, 0);
-        const articleCount = query('article').length;
-        const mainHasJob = hasJobInRoots(document.querySelector('main') || document.body, m.job);
-        return {
-          state: 'waiting',
-          path: route,
-          reason: 'user-message-not-found',
-          diagnostic: {
-            phase: 'no-user-anchor',
-            path: route || '/',
-            userCount: users.length,
-            rawUserCount,
-            articleCount,
-            mainHasJob,
-            dom: inspectDom(m.job)
-          }
-        };
+        const fallbackAnchor = findUserAnchorByJob(m.job);
+        if (fallbackAnchor) {
+          anchor = fallbackAnchor;
+          anchorMode = 'job-fallback';
+        } else {
+          const rawUserCount = config.user.reduce((sum, s) => sum + query(s).length, 0);
+          const articleCount = query('article').length;
+          const mainHasJob = hasJobInRoots(document.querySelector('main') || document.body, m.job);
+          return {
+            state: 'waiting',
+            path: route,
+            reason: 'user-message-not-found',
+            diagnostic: {
+              phase: 'no-user-anchor',
+              path: route || '/',
+              userCount: users.length,
+              rawUserCount,
+              articleCount,
+              mainHasJob,
+              dom: inspectDom(m.job)
+            }
+          };
+        }
       }
     }
     const promptNorm = typeof m.promptNorm === 'string' ? m.promptNorm : '';

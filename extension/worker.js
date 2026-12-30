@@ -1094,7 +1094,7 @@ function waitForInterceptedDownload(triggerFn, expectedName = '', debugLog = nul
     Promise.resolve().then(triggerFn).then(res => {
       if (res) {
         if (res.clicked) {
-          debugLog?.push('click-hit:' + (res.tag || '') + ':' + String(res.textPreview || '').slice(0, 32));
+          debugLog?.push('click-hit:' + (res.tag || '') + (res.chain ? '[' + res.chain.slice(0, 36) + ']' : '') + ':' + String(res.textPreview || '').slice(0, 28));
         } else {
           debugLog?.push('click-miss:' + (res.reason || 'not-found'));
           finish(null);
