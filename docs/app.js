@@ -263,7 +263,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.11.5', steps: localDiagnostics, connector: result.entries
+      website: '0.11.6', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -3434,7 +3434,7 @@ async function processRun() {
         } else if (isContinued) {
           status('正在將最新進展同步至 ' + turn.ai + ' 原對話框…');
         }
-        const timeoutMs = uploadableFiles.length ? 60000 : sendPayload.images?.length ? 45000 : 24000;
+        const timeoutMs = uploadableFiles.length ? 90000 : sendPayload.images?.length ? 75000 : 65000;
         const result = await rpc('send', sendPayload, timeoutMs);
         if (!active()) break;
         if (pendingImages.length) markImagesSentToAi(run, turn.ai, pendingImages);

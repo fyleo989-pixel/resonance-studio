@@ -2749,7 +2749,7 @@ export async function runPageAction(m) {
     }
 
     // Claude（Tiptap / ProseMirror）優先使用原生剪貼簿 paste 事件（同步更新編輯器內部狀態），再備援 <p> 段落寫入
-    if (host === 'claude.ai') {
+    if (host === 'claude.ai' || (host === 'grok.com' && text.length > 600)) {
       insertViaPaste(input, text);
       if (isComplete()) return 'paste';
       clearInput(input);
@@ -2757,6 +2757,16 @@ export async function runPageAction(m) {
         if (insertAsParagraphs(input, text) && isComplete()) return 'paragraphs';
         clearInput(input);
       }
+    }
+
+    // Gemini（Quill .ql-editor）對上千字長文用 execCommand('insertText') 會阻塞主執行緒 20-30 秒，
+    // 改優先使用單次 DocumentFragment 段落寫入或 paste 事件，可縮短至 1 秒內完成！
+    if (host === 'gemini.google.com' && text.length > 600) {
+      if (insertAsParagraphs(input, text) && isComplete()) return 'paragraphs';
+      clearInput(input);
+      insertViaPaste(input, text);
+      if (isComplete()) return 'paste';
+      clearInput(input);
     }
 
     // 明確把游標放進 contenteditable 編輯器內，避免背景分頁時 execCommand 無效
