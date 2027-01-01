@@ -59,6 +59,8 @@ const knowledgeStorageKey = 'resonance-knowledge-v1';
 const mcpTokensStorageKey = 'resonance-mcp-tokens-v1';
 const scheduleStorageKey = 'resonance-schedules-v1';
 const scheduleQueueStorageKey = 'resonance-schedule-queue-v1';
+const vaultStorageKey = 'resonance-vault-config-v1';
+const DEFAULT_VAULT_URL = 'https://resonance-vault.fyleo989.workers.dev';
 const pending = new Map();
 const MAX_CONTEXT_CHARS = 12000;
 const MAX_SINGLE_MSG_CHARS = 2400;
@@ -67,6 +69,367 @@ const MAX_SINGLE_URL_CHARS = 3000;
 const MAX_KNOWLEDGE_CHARS = 14000;
 const MAX_SINGLE_KNOWLEDGE_CHARS = 5000;
 const PINNED_URL_TTL_MS = 15 * 60 * 1000;
+
+let vaultConfig = {
+  url: DEFAULT_VAULT_URL,
+  key: '',
+  autoUpload: true,
+  includeText: false,
+  filterCurrentRoom: false
+};
+try {
+  const savedVault = JSON.parse(localStorage.getItem(vaultStorageKey));
+  if (savedVault && typeof savedVault === 'object') {
+    vaultConfig = {
+      url: typeof savedVault.url === 'string' && savedVault.url.trim() ? savedVault.url.trim() : DEFAULT_VAULT_URL,
+      key: typeof savedVault.key === 'string' ? savedVault.key : '',
+      autoUpload: savedVault.autoUpload !== false,
+      includeText: Boolean(savedVault.includeText),
+      filterCurrentRoom: Boolean(savedVault.filterCurrentRoom)
+    };
+  }
+} catch {}
+let vaultFiles = [];
+let vaultLoading = false;
+let vaultLastError = '';
+let vaultLoadedOnce = false;
+const vaultTextCache = new Map();
+
+function normalizedVaultBase() {
+  const raw = String(vaultConfig.url || '').trim().replace(/\/+$/, '');
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1'))) return '';
+    return u.origin;
+  } catch {
+    return '';
+  }
+}
+function saveVaultConfig() {
+  try { localStorage.setItem(vaultStorageKey, JSON.stringify(vaultConfig)); } catch {}
+}
+function vaultRoomSlug(name) {
+  const s = String(name || '').trim().toLowerCase()
+    .replace(/[^\w\u4e00-\u9fff-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 64);
+  return s || 'general';
+}
+function getSelectedVaultFiles(r) {
+  const ids = Array.isArray(r?.vaultFileIds) ? r.vaultFileIds : [];
+  if (!ids.length || !vaultFiles.length) return [];
+  const byId = new Map(vaultFiles.map(f => [f.id, f]));
+  const out = [];
+  for (const id of ids) {
+    const f = byId.get(id);
+    if (f && !f.archived) out.push(f);
+  }
+  return out;
+}
+function ensureVaultSelection(r, fileId) {
+  if (!r || !fileId) return;
+  r.vaultFileIds = Array.isArray(r.vaultFileIds) ? r.vaultFileIds : [];
+  if (!r.vaultFileIds.includes(fileId)) r.vaultFileIds.push(fileId);
+}
+async function refreshVaultFiles(silent = false) {
+  const base = normalizedVaultBase();
+  if (!base || typeof fetch !== 'function') return false;
+  vaultLoading = true;
+  vaultLastError = '';
+  renderVaultPanel();
+  try {
+    const res = await fetch(base + '/api/files?archived=0&limit=150');
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) throw Error(json?.error || ('HTTP ' + res.status));
+    vaultFiles = Array.isArray(json.files) ? json.files : [];
+    vaultLoadedOnce = true;
+    if (!silent) status('已同步雲端暫存站（共 ' + vaultFiles.length + ' 個檔案）');
+    return true;
+  } catch (err) {
+    vaultLastError = err?.message || '連線失敗';
+    if (!silent) status('暫存站同步失敗：' + vaultLastError);
+    return false;
+  } finally {
+    vaultLoading = false;
+    renderVaultPanel();
+  }
+}
+async function uploadLocalFilesToVault(fileList) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (!files.length) return;
+  const base = normalizedVaultBase();
+  const keyStr = String(vaultConfig.key || '').trim();
+  if (!base) return status('請先設定有效的暫存站網址');
+  if (!keyStr) {
+    if ($('vaultSettings')) $('vaultSettings').open = true;
+    $('vaultKey')?.focus?.();
+    return status('請先在「📦 雲端暫存站」填入寫入密鑰');
+  }
+  const r = room();
+  let okCount = 0;
+  for (const file of files) {
+    if (file.size > 25 * 1024 * 1024) {
+      status('檔案「' + file.name + '」超過暫存站 25 MB 上限，已略過');
+      continue;
+    }
+    try {
+      status('正在上傳至共鳴暫存站：' + file.name + '…');
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      fd.append('roomName', r.name || '共用暫存區');
+      fd.append('source', '使用者');
+      fd.append('overwrite', '1');
+      const res = await fetch(base + '/api/files', {
+        method: 'POST',
+        headers: {'X-Vault-Key': keyStr},
+        body: fd
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) throw Error(json?.error || ('HTTP ' + res.status));
+      if (json.file?.id) {
+        ensureVaultSelection(r, json.file.id);
+        vaultTextCache.delete(json.file.id);
+      }
+      okCount++;
+    } catch (err) {
+      status('上傳「' + file.name + '」失敗：' + (err?.message || '未知錯誤'));
+    }
+  }
+  if (okCount > 0) {
+    save();
+    await refreshVaultFiles(true);
+    status('已上傳 ' + okCount + ' 個檔案到雲端暫存站，並自動勾選給本討論室所有 AI 共讀！');
+  }
+}
+async function uploadDeliverableToVault(fileObj, sourceAi, targetRoom = null) {
+  const base = normalizedVaultBase();
+  const keyStr = String(vaultConfig.key || '').trim();
+  if (!base || !keyStr || typeof fetch !== 'function' || !fileObj) return null;
+  const r = targetRoom || room();
+  const payload = {
+    filename: fileObj.name || 'ai-file.txt',
+    roomName: r?.name || '共用暫存區',
+    source: sourceAi || fileObj.fromAi || 'AI',
+    overwrite: true
+  };
+  if (fileObj.dataUrl && /^data:/i.test(fileObj.dataUrl)) {
+    payload.dataUrl = fileObj.dataUrl;
+    if (fileObj.type) payload.mimeType = fileObj.type;
+  } else if (typeof fileObj.textContent === 'string' && fileObj.textContent) {
+    payload.content = fileObj.textContent;
+    if (fileObj.type) payload.mimeType = fileObj.type;
+  } else {
+    return null;
+  }
+  try {
+    const res = await fetch(base + '/api/files', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Vault-Key': keyStr},
+      body: JSON.stringify(payload)
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok || !json.file) return null;
+    fileObj.vaultId = json.file.id;
+    fileObj.vaultUrl = json.file.directUrl;
+    fileObj.vaultViewUrl = json.file.viewUrl;
+    if (fileObj.textContent) {
+      vaultTextCache.set(json.file.id, {version: json.file.version, text: fileObj.textContent});
+    }
+    if (r) {
+      ensureVaultSelection(r, json.file.id);
+      save();
+    }
+    const idx = vaultFiles.findIndex(x => x.id === json.file.id);
+    if (idx >= 0) vaultFiles[idx] = json.file;
+    else vaultFiles.unshift(json.file);
+    vaultLoadedOnce = true;
+    renderVaultPanel();
+    return json.file;
+  } catch {
+    return null;
+  }
+}
+async function patchVaultFile(id, body, label = '已更新暫存站檔案') {
+  const base = normalizedVaultBase();
+  const keyStr = String(vaultConfig.key || '').trim();
+  if (!base || !keyStr) return status('請先輸入暫存站寫入密鑰');
+  try {
+    const res = await fetch(base + '/api/files/' + encodeURIComponent(id), {
+      method: 'PATCH',
+      headers: {'Content-Type': 'application/json', 'X-Vault-Key': keyStr},
+      body: JSON.stringify(body)
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) throw Error(json?.error || ('HTTP ' + res.status));
+    await refreshVaultFiles(true);
+    status(label);
+  } catch (err) {
+    status('暫存站更新失敗：' + (err?.message || '未知錯誤'));
+  }
+}
+async function deleteVaultFile(id, name) {
+  if (!confirm('確定要從雲端暫存站永久刪除「' + name + '」嗎？')) return;
+  const base = normalizedVaultBase();
+  const keyStr = String(vaultConfig.key || '').trim();
+  if (!base || !keyStr) return status('請先輸入暫存站寫入密鑰');
+  try {
+    const res = await fetch(base + '/api/files/' + encodeURIComponent(id), {
+      method: 'DELETE',
+      headers: {'X-Vault-Key': keyStr}
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) throw Error(json?.error || ('HTTP ' + res.status));
+    for (const rm of data.rooms) {
+      if (Array.isArray(rm.vaultFileIds)) rm.vaultFileIds = rm.vaultFileIds.filter(x => x !== id);
+    }
+    vaultTextCache.delete(id);
+    save();
+    await refreshVaultFiles(true);
+    status('已從暫存站刪除：' + name);
+  } catch (err) {
+    status('刪除失敗：' + (err?.message || '未知錯誤'));
+  }
+}
+async function ensureSelectedVaultTexts(r) {
+  if (!vaultConfig.includeText || typeof fetch !== 'function') return;
+  const selected = getSelectedVaultFiles(r).filter(f => f.isText && f.sizeBytes <= 512 * 1024);
+  for (const f of selected) {
+    const cached = vaultTextCache.get(f.id);
+    if (cached && cached.version === f.version) continue;
+    try {
+      const res = await fetch(f.directUrl);
+      if (res.ok) {
+        const txt = await res.text();
+        vaultTextCache.set(f.id, {version: f.version, text: txt.slice(0, 32000)});
+      }
+    } catch {}
+  }
+}
+function buildVaultSharedBlock(r, budget = 26000) {
+  const selected = getSelectedVaultFiles(r);
+  if (!selected.length) return '';
+  const lines = [
+    '【共鳴暫存站共享檔案（所有參與 AI 共讀同一份雲端檔案，免重複上傳）】'
+  ];
+  let rem = budget;
+  selected.forEach((f, idx) => {
+    const meta = ['v' + (f.version || 1), formatBytes(f.sizeBytes), '來源：' + (f.source || '使用者')];
+    if (f.note) meta.push(f.note);
+    lines.push((idx + 1) + '. ' + f.filename + '（' + meta.join(' · ') + '）');
+    lines.push('   直讀網址：' + f.directUrl);
+    if (vaultConfig.includeText && f.isText && rem > 300) {
+      const cached = vaultTextCache.get(f.id);
+      const body = (cached?.text || '').trim();
+      if (body) {
+        const take = Math.min(20000, rem);
+        const excerpt = body.slice(0, take);
+        rem -= excerpt.length;
+        lines.push('   【純文字保底內容：' + f.filename + '】\n' + excerpt + (body.length > take ? '\n…（全文請讀上方直讀網址）' : ''));
+      }
+    }
+  });
+  return lines.join('\n');
+}
+function renderVaultPanel() {
+  const listEl = $('vaultFileList');
+  if (!listEl) return;
+  const r = room();
+  const base = normalizedVaultBase();
+  if ($('vaultUrl') && $('vaultUrl').value !== vaultConfig.url) $('vaultUrl').value = vaultConfig.url;
+  if ($('vaultKey') && $('vaultKey').value !== vaultConfig.key) $('vaultKey').value = vaultConfig.key;
+  if ($('vaultAutoUpload')) $('vaultAutoUpload').checked = Boolean(vaultConfig.autoUpload);
+  if ($('vaultIncludeText')) $('vaultIncludeText').checked = Boolean(vaultConfig.includeText);
+  if ($('vaultFilterRoom')) $('vaultFilterRoom').checked = Boolean(vaultConfig.filterCurrentRoom);
+  if ($('vaultOpenLink')) $('vaultOpenLink').href = base ? (base + '/') : DEFAULT_VAULT_URL;
+
+  const selectedIds = new Set(Array.isArray(r?.vaultFileIds) ? r.vaultFileIds : []);
+  const activeSelectedCount = vaultFiles.filter(f => !f.archived && selectedIds.has(f.id)).length;
+  if ($('vaultBadge')) {
+    if (activeSelectedCount > 0) {
+      $('vaultBadge').hidden = false;
+      $('vaultBadge').textContent = '已選 ' + activeSelectedCount;
+    } else if (vaultFiles.length > 0) {
+      $('vaultBadge').hidden = false;
+      $('vaultBadge').textContent = vaultFiles.length + ' 檔';
+    } else {
+      $('vaultBadge').hidden = true;
+    }
+  }
+  if ($('vaultStatus')) {
+    $('vaultStatus').textContent = vaultLoading
+      ? '正在同步暫存站…'
+      : vaultLastError
+        ? ('⚠ 連線異常：' + vaultLastError)
+        : (vaultLoadedOnce
+          ? ('已連線暫存站 · 勾選檔案即可讓本討論室 AI 直接讀網址（已勾選 ' + activeSelectedCount + ' 個）')
+          : '點擊「↻ 同步」載入暫存站檔案');
+  }
+
+  listEl.replaceChildren();
+  const currentSlug = vaultRoomSlug(r?.name || '');
+  const visibleFiles = vaultConfig.filterCurrentRoom
+    ? vaultFiles.filter(f => f.roomSlug === currentSlug || selectedIds.has(f.id))
+    : vaultFiles;
+
+  if (!visibleFiles.length) {
+    listEl.append(node('div', 'muted kb-mini', vaultLoadedOnce ? '目前暫存站尚無檔案，可直接按上方「⬆ 上傳到暫存站」。' : '尚無清單。'));
+    return;
+  }
+
+  for (const f of visibleFiles) {
+    const isSel = selectedIds.has(f.id);
+    const card = node('div', 'kb-card' + (isSel ? ' vault-selected' : ''));
+    const top = node('div', 'kb-card-top');
+    const label = node('label', 'kb-card-check');
+    const cb = node('input');
+    cb.type = 'checkbox';
+    cb.checked = isSel;
+    cb.disabled = !!data.run;
+    cb.onchange = () => {
+      r.vaultFileIds = Array.isArray(r.vaultFileIds) ? r.vaultFileIds : [];
+      if (cb.checked) {
+        if (!r.vaultFileIds.includes(f.id)) r.vaultFileIds.push(f.id);
+      } else {
+        r.vaultFileIds = r.vaultFileIds.filter(x => x !== f.id);
+      }
+      save();
+      renderVaultPanel();
+      if (cb.checked && vaultConfig.includeText && f.isText) ensureSelectedVaultTexts(r);
+    };
+    const nameSpan = node('span', '', (f.pinned ? '📌 ' : '') + fileIconFor(f.filename, f.mimeType) + ' ' + f.filename);
+    nameSpan.title = f.filename + '\n' + f.directUrl;
+    label.append(cb, nameSpan);
+
+    const acts = node('div', 'kb-card-actions');
+    const copyBtn = node('button', 'mini-btn', '📋');
+    copyBtn.type = 'button';
+    copyBtn.title = '複製 AI 直讀網址';
+    copyBtn.onclick = () => copyText(f.directUrl, '已複製暫存站直讀網址：' + f.filename);
+    const openBtn = node('a', 'mini-btn', '👁');
+    openBtn.href = f.viewUrl;
+    openBtn.target = '_blank';
+    openBtn.rel = 'noopener';
+    openBtn.title = '開啟預覽頁';
+    const arcBtn = node('button', 'mini-btn', '📦');
+    arcBtn.type = 'button';
+    arcBtn.title = '封存此檔（隱藏不給 AI 讀）';
+    arcBtn.disabled = !!data.run;
+    arcBtn.onclick = () => patchVaultFile(f.id, {archived: true}, '已封存：' + f.filename);
+    const delBtn = node('button', 'mini-btn', '×');
+    delBtn.type = 'button';
+    delBtn.title = '從暫存站永久刪除';
+    delBtn.disabled = !!data.run;
+    delBtn.onclick = () => deleteVaultFile(f.id, f.filename);
+    acts.append(copyBtn, openBtn, arcBtn, delBtn);
+    top.append(label, acts);
+
+    const metaParts = [f.roomName || '共用', 'v' + (f.version || 1), formatBytes(f.sizeBytes), f.source || '使用者'];
+    card.append(top, node('div', 'kb-card-meta', metaParts.join(' · ')));
+    listEl.append(card);
+  }
+}
 
 let knowledge = {pinnedUrls: [], mcpServers: [], mcpSnippets: []};
 try {
@@ -263,7 +626,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.11.6', steps: localDiagnostics, connector: result.entries
+      website: '0.12.0', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -1259,6 +1622,36 @@ function render() {
           dlBtn.onclick = () => downloadFileData(f);
           fActs.append(dlBtn);
         }
+        if (f.vaultUrl) {
+          const copyVaultBtn = node('button', 'mini-btn', '📋 暫存網址');
+          copyVaultBtn.type = 'button';
+          copyVaultBtn.title = '此檔已存入共鳴暫存站，點擊複製 AI 直讀網址';
+          copyVaultBtn.onclick = () => copyText(f.vaultUrl, '已複製暫存站直讀網址：' + f.name);
+          fActs.append(copyVaultBtn);
+        } else if (f.dataUrl || f.textContent) {
+          const toVaultBtn = node('button', 'mini-btn', '☁ 存暫存站');
+          toVaultBtn.type = 'button';
+          toVaultBtn.title = '上傳至雲端暫存站並產生所有 AI 可直讀的共用網址';
+          toVaultBtn.onclick = async () => {
+            if (!String(vaultConfig.key || '').trim()) {
+              if ($('vaultSettings')) $('vaultSettings').open = true;
+              $('vaultKey')?.focus?.();
+              return status('請先在右側「📦 雲端暫存站」填入寫入密鑰');
+            }
+            toVaultBtn.disabled = true;
+            status('正在將「' + f.name + '」存進雲端暫存站…');
+            const saved = await uploadDeliverableToVault(f, f.fromAi || message.ai, room());
+            if (saved) {
+              save();
+              render();
+              status('已存進暫存站（v' + saved.version + '）並自動勾選給所有 AI 共讀！');
+            } else {
+              toVaultBtn.disabled = false;
+              status('存入暫存站失敗，請檢查網址與寫入密鑰');
+            }
+          };
+          fActs.append(toVaultBtn);
+        }
         if (f.dataUrl || f.textContent) {
           const reuseBtn = node('button', 'mini-btn', '📎 帶入下一輪');
           reuseBtn.type = 'button';
@@ -1779,6 +2172,7 @@ function render() {
   $('flowHint').textContent = r.flow === 'independent' ? '同一問題，各自回答一次' : '依所選順序交流觀點';
   renderApiInputs();
   renderAttachments();
+  renderVaultPanel();
   renderKnowledgePanel();
   renderSchedulePanel();
 }
@@ -2486,9 +2880,12 @@ function drainScheduleQueue() {
 }
 
 function backgroundText(r) {
-  const base = '專案背景：' + (r.memory || '無') + '\n決策備註：' + (r.decision || '無');
+  const parts = ['專案背景：' + (r.memory || '無') + '\n決策備註：' + (r.decision || '無')];
+  const vaultBlock = buildVaultSharedBlock(r);
+  if (vaultBlock) parts.push(vaultBlock);
   const kb = buildPinnedKnowledgeText();
-  return kb ? (base + '\n\n' + kb) : base;
+  if (kb) parts.push(kb);
+  return parts.join('\n\n');
 }
 
 function lengthGuidance(replyLength) {
@@ -3277,6 +3674,23 @@ function collect(text, source, conversationUrl = '', rawImages = [], rawFiles = 
   $('reply').value = '';
   $('manual').hidden = true;
   render();
+  return capturedFiles;
+}
+async function syncCapturedFilesToVault(files, fromAi, targetRoom) {
+  if (!Array.isArray(files) || !files.length) return;
+  if (!vaultConfig.autoUpload || !String(vaultConfig.key || '').trim() || typeof fetch !== 'function') return;
+  let uploaded = 0;
+  for (const f of files) {
+    if (f.vaultId) continue;
+    status('正在將 ' + fromAi + ' 產出的「' + f.name + '」同步存進共鳴暫存站…');
+    const saved = await uploadDeliverableToVault(f, fromAi, targetRoom);
+    if (saved) uploaded++;
+  }
+  if (uploaded > 0) {
+    save();
+    render();
+    status('已將 ' + uploaded + ' 個 AI 產出檔案存入共鳴暫存站，後續 AI 將直接讀取共用網址！');
+  }
 }
 async function processRun() {
   if (working || !data.run) return;
@@ -3394,8 +3808,11 @@ async function processRun() {
 
         const inExistingChat = Boolean(probedPath);
         const isContinued = Boolean(wantReuse && prevState && prevState.lastSyncedCount > 0 && inExistingChat);
+        await ensureSelectedVaultTexts(r);
         const pendingImages = getPendingImagesForAi(run, turn.ai);
-        const pendingFiles = getPendingFilesForAi(run, turn.ai);
+        // 若該檔案已同步至雲端暫存站並勾選共享，直接使用暫存站網址讀取，不再重複走瀏覽器實體檔案上傳！
+        const selectedVaultIds = new Set(Array.isArray(r.vaultFileIds) ? r.vaultFileIds : []);
+        const pendingFiles = getPendingFilesForAi(run, turn.ai).filter(f => !(f.vaultId && selectedVaultIds.has(f.vaultId)));
         const uploadableFiles = pendingFiles
           .map(f => ({
             ...f,
@@ -3477,7 +3894,10 @@ async function processRun() {
           if (mimeMismatch) badges.push('⚠ 已攔截類型不符的錯誤檔案');
           else if (podExpired) badges.push('⚠ 檔案沙盒已過期未能抓回');
           const srcLabel = badges.length ? ('自動讀回 · ' + badges.join('、')) : '自動讀回';
-          collect(result.text || '', srcLabel, result.conversationUrl || '', returnedImages, returnedFiles);
+          const collectedFiles = collect(result.text || '', srcLabel, result.conversationUrl || '', returnedImages, returnedFiles);
+          if (collectedFiles?.length) {
+            await syncCapturedFilesToVault(collectedFiles, turn.ai, r);
+          }
           if (mimeMismatch) {
             status('⚠ 偵測到 ' + turn.ai + ' 下載內容與副檔名不符（例如圖片冒充文字檔），已自動攔截避免誤傳；可查看連線診斷細節');
           } else if (podExpired) {
@@ -4018,6 +4438,10 @@ function buildAntigravityBrief(r) {
   if ((r.decision || '').trim()) {
     parts.push('\n## 已定案決策備註\n' + r.decision.trim());
   }
+  const vaultBrief = buildVaultSharedBlock(r, 8000);
+  if (vaultBrief) {
+    parts.push('\n## 共鳴暫存站共享檔案\n' + vaultBrief);
+  }
   const kbBrief = buildPinnedKnowledgeText(5000);
   if (kbBrief) {
     parts.push('\n## 常駐知識庫與 MCP 參考\n' + kbBrief);
@@ -4499,12 +4923,66 @@ if (typeof window !== 'undefined' && window.addEventListener) {
   window.addEventListener('resize', scheduleScrollFabUpdate, {passive: true});
 }
 
+if ($('vaultUrl')) {
+  $('vaultUrl').onchange = () => {
+    vaultConfig.url = ($('vaultUrl').value || '').trim() || DEFAULT_VAULT_URL;
+    saveVaultConfig();
+    refreshVaultFiles(false);
+  };
+}
+if ($('vaultKey')) {
+  $('vaultKey').onchange = () => {
+    vaultConfig.key = ($('vaultKey').value || '').trim();
+    saveVaultConfig();
+    status(vaultConfig.key ? '已儲存暫存站寫入密鑰（僅存在本機瀏覽器）' : '已清除暫存站寫入密鑰');
+  };
+}
+if ($('vaultAutoUpload')) {
+  $('vaultAutoUpload').onchange = () => {
+    vaultConfig.autoUpload = Boolean($('vaultAutoUpload').checked);
+    saveVaultConfig();
+  };
+}
+if ($('vaultIncludeText')) {
+  $('vaultIncludeText').onchange = () => {
+    vaultConfig.includeText = Boolean($('vaultIncludeText').checked);
+    saveVaultConfig();
+    if (vaultConfig.includeText) ensureSelectedVaultTexts(room());
+  };
+}
+if ($('vaultFilterRoom')) {
+  $('vaultFilterRoom').onchange = () => {
+    vaultConfig.filterCurrentRoom = Boolean($('vaultFilterRoom').checked);
+    saveVaultConfig();
+    renderVaultPanel();
+  };
+}
+if ($('vaultRefreshBtn')) {
+  $('vaultRefreshBtn').onclick = () => refreshVaultFiles(false);
+}
+if ($('vaultUploadInput')) {
+  $('vaultUploadInput').onchange = async () => {
+    await uploadLocalFilesToVault($('vaultUploadInput').files);
+    $('vaultUploadInput').value = '';
+  };
+}
+if ($('vaultSettings')) {
+  $('vaultSettings').ontoggle = () => {
+    if ($('vaultSettings').open && !vaultLoadedOnce && !vaultLoading) {
+      refreshVaultFiles(true);
+    }
+  };
+}
+
 render();
 if (data.run) {
   status('已恢復上次進度，可繼續讀回');
   if (data.run.current) showManual('重新整理後已暫停。繼續讀回會查詢原回合。');
 }
 check();
+if (typeof fetch === 'function' && normalizedVaultBase()) {
+  refreshVaultFiles(true);
+}
 if (typeof setInterval === 'function') {
   setInterval(checkSchedules, 10000);
 }

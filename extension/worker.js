@@ -1389,7 +1389,7 @@ async function handle(m, sender) {
       const fileCount = Number(result.fileCount) || 0;
       const isPromptEcho = Boolean(
         imgCount === 0 && fileCount === 0 && (
-          /^(?:【常駐參考網址：|【MCP\s*(?:資源|工具結果)：|【AI\s*產出純文字檔附錄：|討論紀錄：\s*(?:尚無其他意見)?$|尚無其他意見$)/.test((result.text || '').trim()) ||
+          /^(?:【常駐參考網址：|【MCP\s*(?:資源|工具結果)：|【AI\s*產出純文字檔附錄：|【共鳴暫存站共享檔案|討論紀錄：\s*(?:尚無其他意見)?$|尚無其他意見$)/.test((result.text || '').trim()) ||
           (job.promptNorm && normCandidate.length >= 6 && job.promptNorm.includes(normCandidate)) ||
           (plainPrompt && plainCandidate.length >= 6 && plainPrompt.includes(plainCandidate))
         )

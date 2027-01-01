@@ -1022,7 +1022,8 @@ export async function runPageAction(m) {
         t.includes('【最新附加檔案正文：') ||
         t.includes('【AI 生成圖片接力】') ||
         t.includes('【AI 產出檔案接力】') ||
-        t.includes('【AI 產出純文字檔附錄：')) {
+        t.includes('【AI 產出純文字檔附錄：') ||
+        t.includes('【共鳴暫存站共享檔案')) {
       return true;
     }
     // 終極防呆：若候選文字（含移除自動連結 [url](url) 與 Markdown 符號後）完全屬於本回合提示詞子字串，
