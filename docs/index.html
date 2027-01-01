@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com https://*.workers.dev; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.12.1">
+<link rel="stylesheet" href="style.css?v=0.12.2">
 </head>
 <body>
 <div class="layout">
@@ -20,7 +20,7 @@
 <button id="theme" class="secondary">切換明暗</button>
 <a href="connector.zip?v=0.12.0" download>下載 Edge 連接器 v0.12.0</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.12.1</small>
+<small>共鳴 Web · v0.12.2</small>
 </div>
 </aside>
 <main>
@@ -65,7 +65,7 @@
 <button id="closeUrlBar" class="secondary" type="button">關閉</button>
 </div>
 <label class="sr-only" for="question">討論問題</label>
-<textarea id="question" rows="2" placeholder="提出問題，讓不同的觀點在這裡相遇…（Enter 送出 · Shift+Enter 換行 · 支援貼圖或拖放檔案）"></textarea>
+<textarea id="question" rows="2" spellcheck="false" autocomplete="off" placeholder="提出問題，讓不同的觀點在這裡相遇…（Enter 送出 · Shift+Enter 換行 · 支援貼圖或拖放檔案）"></textarea>
 <div class="composebar">
 <div class="compose-tools">
 <button id="toggleUrlBar" class="secondary tool-btn" type="button" title="附加網站連結並擷取內容">＋ 網站</button>
@@ -218,8 +218,8 @@
 <details id="memorySettings" class="panel-group" open>
 <summary>專案背景與決策備註</summary>
 <div class="panel-group-body">
-<label>專案背景<textarea id="memory" rows="3" placeholder="共同背景、設定與限制"></textarea></label>
-<label>決策備註<textarea id="decision" rows="3" placeholder="已決定的方向"></textarea></label>
+<label>專案背景<textarea id="memory" rows="3" spellcheck="false" placeholder="共同背景、設定與限制"></textarea></label>
+<label>決策備註<textarea id="decision" rows="3" spellcheck="false" placeholder="已決定的方向"></textarea></label>
 <label class="check"><input id="locked" type="checkbox">鎖定備註</label>
 </div>
 </details>
@@ -256,6 +256,6 @@
 <button id="roomMenuRename" class="room-menu-item" type="button" role="menuitem">✏️ 重新命名</button>
 <button id="roomMenuDelete" class="room-menu-item danger" type="button" role="menuitem">🗑️ 刪除討論室</button>
 </div>
-<script src="app.js?v=0.12.1"></script>
+<script src="app.js?v=0.12.2"></script>
 </body>
 </html>

@@ -600,6 +600,7 @@ function buildVaultSharedBlock(r, budget = 26000) {
   });
   return lines.join('\n');
 }
+let lastVaultRenderSig = '';
 function renderVaultPanel() {
   const listEl = $('vaultFileList');
   if (!listEl) return;
@@ -635,18 +636,30 @@ function renderVaultPanel() {
           : '點擊「↻ 同步」載入暫存站檔案');
   }
 
-  listEl.replaceChildren();
   const currentSlug = vaultRoomSlug(r?.name || '');
   const visibleFiles = vaultConfig.filterCurrentRoom
     ? vaultFiles.filter(f => f.roomSlug === currentSlug || selectedIds.has(f.id))
     : vaultFiles;
 
+  // 若清單資料與勾選狀態沒有變化，跳過 DOM 重建以維持極速反應
+  const sig = [
+    r?.id || '',
+    Boolean(data.run),
+    vaultLoadedOnce,
+    vaultConfig.filterCurrentRoom,
+    [...selectedIds].sort().join(','),
+    visibleFiles.map(f => f.id + ':' + f.version + ':' + (f.pinned ? 1 : 0)).join('|')
+  ].join('#');
+  if (sig === lastVaultRenderSig) return;
+  lastVaultRenderSig = sig;
+
+  listEl.replaceChildren();
   if (!visibleFiles.length) {
-    listEl.append(node('div', 'muted kb-mini', vaultLoadedOnce ? '目前暫存站尚無檔案，可直接按上方「⬆ 上傳到暫存站」。' : '尚無清單。'));
+    listEl.append(node('div', 'muted kb-mini', vaultLoadedOnce ? '目前暫存站尚無檔案，可直接按上方「⬆ 上傳檔案／ZIP」。' : '尚無清單。'));
     return;
   }
 
-  for (const f of visibleFiles) {
+  const buildVaultCard = f => {
     const isSel = selectedIds.has(f.id);
     const card = node('div', 'kb-card' + (isSel ? ' vault-selected' : ''));
     const top = node('div', 'kb-card-top');
@@ -696,7 +709,28 @@ function renderVaultPanel() {
 
     const metaParts = [f.roomName || '共用', 'v' + (f.version || 1), formatBytes(f.sizeBytes), f.source || '使用者'];
     card.append(top, node('div', 'kb-card-meta', metaParts.join(' · ')));
-    listEl.append(card);
+    return card;
+  };
+
+  // 優先直接顯示「已勾選／已釘選」檔案 + 前 6 個最近檔，其餘專案子檔收折於 <details>，大幅降低 DOM 負擔
+  const primary = [];
+  const rest = [];
+  for (const f of visibleFiles) {
+    if (selectedIds.has(f.id) || f.pinned || primary.length < 8) primary.push(f);
+    else rest.push(f);
+  }
+  for (const f of primary) listEl.append(buildVaultCard(f));
+  if (rest.length > 0) {
+    const more = node('details', 'vault-more-box');
+    more.append(node('summary', '', '展開其餘 ' + rest.length + ' 個專案／暫存檔案'));
+    let expandedRendered = false;
+    more.ontoggle = () => {
+      if (more.open && !expandedRendered) {
+        expandedRendered = true;
+        for (const f of rest) more.append(buildVaultCard(f));
+      }
+    };
+    listEl.append(more);
   }
 }
 
@@ -895,7 +929,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.12.1', steps: localDiagnostics, connector: result.entries
+      website: '0.12.2', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
