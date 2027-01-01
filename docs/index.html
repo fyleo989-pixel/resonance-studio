@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com https://*.workers.dev; object-src 'none'; base-uri 'none'">
 <title>共鳴 · Resonance Studio</title>
-<link rel="stylesheet" href="style.css?v=0.12.0">
+<link rel="stylesheet" href="style.css?v=0.12.1">
 </head>
 <body>
 <div class="layout">
@@ -20,7 +20,7 @@
 <button id="theme" class="secondary">切換明暗</button>
 <a href="connector.zip?v=0.12.0" download>下載 Edge 連接器 v0.12.0</a>
 <a href="setup.html">安裝與使用說明</a>
-<small>共鳴 Web · v0.12.0</small>
+<small>共鳴 Web · v0.12.1</small>
 </div>
 </aside>
 <main>
@@ -154,9 +154,10 @@
 <label class="check vault-opt"><input id="vaultAutoUpload" type="checkbox">AI 產出檔案自動存進暫存站並以網址共享</label>
 <label class="check vault-opt"><input id="vaultIncludeText" type="checkbox">純文字檔同時附全文保底（給不連網 AI）</label>
 <div class="vault-upload-row">
-<label class="secondary tool-btn file-btn vault-upload-btn" title="上傳檔案到雲端暫存站並自動勾選給本討論室 AI 讀取">⬆ 上傳到暫存站<input id="vaultUploadInput" type="file" multiple></label>
-<label class="check vault-filter"><input id="vaultFilterRoom" type="checkbox">僅本討論室</label>
+<label class="secondary tool-btn file-btn vault-upload-btn" title="上傳單一或多個檔案（單檔 90 MB；丟入任何大小的 .zip 遊戲專案會自動解包劇本與程式碼！）">⬆ 上傳檔案／ZIP<input id="vaultUploadInput" type="file" multiple></label>
+<label class="secondary tool-btn file-btn vault-upload-btn" title="直接選擇整個遊戲或程式專案資料夾，自動略過音訊／字型／快取並整理成 AI 可讀專案包">📂 上傳專案資料夾<input id="vaultFolderInput" type="file" webkitdirectory multiple></label>
 </div>
+<label class="check vault-filter"><input id="vaultFilterRoom" type="checkbox">僅顯示本討論室檔案</label>
 </div>
 <div id="vaultStatus" class="muted kb-mini"></div>
 <div id="vaultFileList" class="kb-list"></div>
@@ -255,6 +256,6 @@
 <button id="roomMenuRename" class="room-menu-item" type="button" role="menuitem">✏️ 重新命名</button>
 <button id="roomMenuDelete" class="room-menu-item danger" type="button" role="menuitem">🗑️ 刪除討論室</button>
 </div>
-<script src="app.js?v=0.12.0"></script>
+<script src="app.js?v=0.12.1"></script>
 </body>
 </html>

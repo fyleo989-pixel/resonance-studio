@@ -154,13 +154,265 @@ async function refreshVaultFiles(silent = false) {
   } finally {
     vaultLoading = false;
     renderVaultPanel();
+    renderAttachments();
   }
 }
+
+const PROJECT_TEXT_EXT_RE = /\.(?:rpy|py|md|markdown|txt|json|csv|tsv|ya?ml|xml|html?|css|scss|js|mjs|cjs|ts|tsx|jsx|vue|svelte|lua|sql|sh|ps1|bat|ini|toml|cfg|conf|log|srt|vtt|env|c|cpp|h|hpp|cs|java|kt|go|rs|rb|php)$/i;
+const PROJECT_SKIP_PATH_RE = /(?:^|\/)(?:\.git|node_modules|__pycache__|cache|saves|dist|build|\.venv|venv|\.idea|\.vscode)\/|(?:\.rpyc|\.rpyb|\.save|\.pyc|\.pyo|\.DS_Store)$/i;
+
+function getLiveVaultKey() {
+  const inputVal = $('vaultKey')?.value;
+  if (typeof inputVal === 'string' && inputVal.trim() && inputVal.trim() !== vaultConfig.key) {
+    vaultConfig.key = inputVal.trim();
+    saveVaultConfig();
+  }
+  return String(vaultConfig.key || '').trim();
+}
+
+async function inflateRawBytes(compressedBytes) {
+  if (typeof DecompressionStream !== 'function') {
+    throw Error('目前瀏覽器不支援 DecompressionStream，請改用「📂 上傳專案資料夾」');
+  }
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  writer.write(compressedBytes);
+  writer.close();
+  const ab = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+async function extractProjectFromZip(zipFile) {
+  const totalSize = zipFile.size;
+  const tailLen = Math.min(totalSize, 65560);
+  const tailBuf = await zipFile.slice(totalSize - tailLen, totalSize).arrayBuffer();
+  const tailView = new DataView(tailBuf);
+  let eocdPos = -1;
+  for (let i = tailLen - 22; i >= 0; i--) {
+    if (tailView.getUint32(i, true) === 0x06054b50) {
+      eocdPos = i;
+      break;
+    }
+  }
+  if (eocdPos < 0) throw Error('這不是標準 ZIP 壓縮檔，請改用「📂 上傳專案資料夾」');
+
+  let entryCount = tailView.getUint16(eocdPos + 10, true);
+  let cdSize = tailView.getUint32(eocdPos + 12, true);
+  let cdOffset = tailView.getUint32(eocdPos + 16, true);
+
+  // 支援 ZIP64（大壓縮檔）
+  if (cdOffset === 0xffffffff || cdSize === 0xffffffff || entryCount === 0xffff) {
+    const locPos = eocdPos - 20;
+    if (locPos >= 0 && tailView.getUint32(locPos, true) === 0x07064b50) {
+      const z64Off = Number(tailView.getBigUint64(locPos + 8, true));
+      const z64Buf = await zipFile.slice(z64Off, z64Off + 56).arrayBuffer();
+      const z64View = new DataView(z64Buf);
+      if (z64View.getUint32(0, true) === 0x06064b50) {
+        entryCount = Number(z64View.getBigUint64(32, true));
+        cdSize = Number(z64View.getBigUint64(40, true));
+        cdOffset = Number(z64View.getBigUint64(48, true));
+      }
+    }
+  }
+
+  const cdBuf = await zipFile.slice(cdOffset, cdOffset + cdSize).arrayBuffer();
+  const cdView = new DataView(cdBuf);
+  const cdBytes = new Uint8Array(cdBuf);
+  const utf8 = new TextDecoder('utf-8', {fatal: false});
+
+  const allEntries = [];
+  const textCandidates = [];
+  let ptr = 0;
+  for (let i = 0; i < entryCount && ptr + 46 <= cdBytes.length; i++) {
+    if (cdView.getUint32(ptr, true) !== 0x02014b50) break;
+    const method = cdView.getUint16(ptr + 10, true);
+    const compSize = cdView.getUint32(ptr + 20, true);
+    const uncompSize = cdView.getUint32(ptr + 24, true);
+    const nameLen = cdView.getUint16(ptr + 28, true);
+    const extraLen = cdView.getUint16(ptr + 30, true);
+    const commentLen = cdView.getUint16(ptr + 32, true);
+    const localOffset = cdView.getUint32(ptr + 42, true);
+    const rawPath = utf8.decode(cdBytes.subarray(ptr + 46, ptr + 46 + nameLen)).replace(/\\/g, '/').replace(/^\/+/, '');
+    ptr += 46 + nameLen + extraLen + commentLen;
+    if (!rawPath || rawPath.endsWith('/')) continue;
+    allEntries.push({path: rawPath, size: uncompSize});
+    if (PROJECT_TEXT_EXT_RE.test(rawPath) && !PROJECT_SKIP_PATH_RE.test(rawPath) && uncompSize > 0 && uncompSize <= 1024 * 1024 && (method === 0 || method === 8)) {
+      textCandidates.push({path: rawPath, method, compSize, uncompSize, localOffset});
+    }
+  }
+
+  // 逐一僅解壓需要的文字／程式碼檔（不碰音檔、圖片、字型）
+  const textEntries = [];
+  for (const item of textCandidates.slice(0, 100)) {
+    try {
+      const lhBuf = await zipFile.slice(item.localOffset, item.localOffset + 30).arrayBuffer();
+      const lhView = new DataView(lhBuf);
+      if (lhView.getUint32(0, true) !== 0x04034b50) continue;
+      const lhNameLen = lhView.getUint16(26, true);
+      const lhExtraLen = lhView.getUint16(28, true);
+      const dataStart = item.localOffset + 30 + lhNameLen + lhExtraLen;
+      const compBuf = await zipFile.slice(dataStart, dataStart + item.compSize).arrayBuffer();
+      const compU8 = new Uint8Array(compBuf);
+      const plainBytes = item.method === 0 ? compU8 : await inflateRawBytes(compU8);
+      const text = utf8.decode(plainBytes);
+      if (text.includes('\u0000')) continue;
+      textEntries.push({path: item.path, size: plainBytes.byteLength, content: text});
+    } catch {}
+  }
+
+  const projectName = zipFile.name.replace(/\.zip$/i, '').trim() || '專案包';
+  return {projectName, allEntries, textEntries};
+}
+
+async function extractProjectFromFolder(fileList) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (!files.length) return null;
+  const allEntries = [];
+  const textEntries = [];
+  let rootName = '';
+  for (const f of files) {
+    const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!rootName && rel.includes('/')) rootName = rel.split('/')[0];
+    allEntries.push({path: rel, size: f.size || 0});
+    if (textEntries.length < 100 && PROJECT_TEXT_EXT_RE.test(rel) && !PROJECT_SKIP_PATH_RE.test(rel) && f.size > 0 && f.size <= 1024 * 1024) {
+      try {
+        const text = await f.text();
+        if (!text.includes('\u0000')) {
+          textEntries.push({path: rel, size: f.size, content: text});
+        }
+      } catch {}
+    }
+  }
+  return {projectName: rootName || '專案資料夾', allEntries, textEntries};
+}
+
+async function uploadProjectEntriesToVault(projectName, allEntries, textEntries) {
+  const base = normalizedVaultBase();
+  const keyStr = getLiveVaultKey();
+  if (!base) return status('請先設定有效的暫存站網址');
+  if (!keyStr) {
+    if ($('vaultSettings')) $('vaultSettings').open = true;
+    $('vaultKey')?.focus?.();
+    return status('請先在「📦 雲端暫存站」填入寫入密鑰');
+  }
+  if (!textEntries.length) {
+    return status('在「' + projectName + '」內沒有找到可讀取的劇本／程式碼文字檔');
+  }
+  const r = room();
+  const safeProj = projectName.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 48) || 'project';
+  textEntries.sort((a, b) => a.path.localeCompare(b.path));
+  allEntries.sort((a, b) => a.path.localeCompare(b.path));
+
+  // 統計各副檔名分布，方便 AI 掌握整體專案資源
+  const extStats = new Map();
+  for (const e of allEntries) {
+    const m = e.path.match(/(\.[^./]+)$/);
+    const ext = m ? m[1].toLowerCase() : '(無副檔名)';
+    const cur = extStats.get(ext) || {count: 0, size: 0};
+    cur.count++;
+    cur.size += e.size || 0;
+    extStats.set(ext, cur);
+  }
+  const statLines = [...extStats.entries()]
+    .sort((a, b) => b[1].size - a[1].size)
+    .map(([ext, st]) => `- \`${ext}\`：${st.count} 個（${formatBytes(st.size)}）`);
+
+  const treeDoc = [
+    `# 專案結構與素材清單：${projectName}`,
+    '',
+    `> 共掃描 ${allEntries.length} 個檔案，已抽取 ${textEntries.length} 個劇本／程式碼／文字檔上傳至共鳴暫存站（音訊、字型與編譯快取已自動略過，僅保留路徑清單供 AI 核對檔名）。`,
+    '',
+    '## 檔案類型統計',
+    ...statLines,
+    '',
+    '## 完整檔案與素材路徑清單',
+    ...allEntries.map(e => `- \`${e.path}\`（${formatBytes(e.size)}）`),
+    ''
+  ].join('\n');
+
+  const bundleLines = [
+    `# 專案全劇本與程式碼彙整：${projectName}`,
+    '',
+    `> 本檔彙整了「${projectName}」全部 ${textEntries.length} 個劇本／程式碼／文件原文，讓所有 AI 透過單一網址即可完整檢視專案內容。`,
+    '',
+    '## 目錄',
+    ...textEntries.map((t, idx) => `${idx + 1}. \`${t.path}\`（${formatBytes(t.size)}）`),
+    ''
+  ];
+  let bundleChars = bundleLines.join('\n').length;
+  for (const t of textEntries) {
+    if (bundleChars > 900000) {
+      bundleLines.push(`\n## ${t.path}\n> （彙整檔已達 900 KB 上限，此檔請改讀暫存站獨立檔案網址）\n`);
+      continue;
+    }
+    const ext = (t.path.match(/\.([^./]+)$/)?.[1] || '').toLowerCase();
+    const fenceLang = ext === 'rpy' ? 'python' : (ext === 'md' ? 'markdown' : ext);
+    const block = `\n---\n## 檔案：${t.path}（${formatBytes(t.size)}）\n\n\`\`\`${fenceLang}\n${t.content}\n\`\`\`\n`;
+    bundleLines.push(block);
+    bundleChars += block.length;
+  }
+  const bundleDoc = bundleLines.join('\n');
+
+  const batchPayload = [
+    {
+      filename: `${safeProj}_00_專案結構與素材清單.md`,
+      content: treeDoc,
+      note: `完整目錄樹與素材路徑（共 ${allEntries.length} 檔）`,
+      pinned: true
+    },
+    {
+      filename: `${safeProj}_01_全劇本與程式碼彙整.md`,
+      content: bundleDoc,
+      note: `一次讀取全專案 ${textEntries.length} 個劇本與程式碼檔`,
+      pinned: true
+    },
+    ...textEntries.map(t => ({
+      filename: t.path,
+      content: t.content,
+      note: `來源專案：${projectName}`,
+      pinned: false
+    }))
+  ];
+
+  // 分批上傳（每批最多 40 檔），避免單次 JSON 過大
+  let uploadedTotal = 0;
+  const keySummaryIds = [];
+  for (let i = 0; i < batchPayload.length; i += 40) {
+    const chunk = batchPayload.slice(i, i + 40);
+    status('正在同步專案到共鳴暫存站（' + Math.min(i + chunk.length, batchPayload.length) + ' / ' + batchPayload.length + ' 檔）…');
+    const res = await fetch(base + '/api/project-sync', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Vault-Key': keyStr},
+      body: JSON.stringify({
+        roomName: r.name || projectName,
+        source: '專案匯入',
+        files: chunk
+      })
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) throw Error(json?.error || ('HTTP ' + res.status));
+    uploadedTotal += Number(json.count) || chunk.length;
+    if (i === 0 && Array.isArray(json.files)) {
+      // 自動勾選前兩份精華總覽檔（目錄樹 + 全劇本與程式碼彙整），AI 只需讀這 2 條網址就能看完整專案！
+      for (const sf of json.files.slice(0, 2)) {
+        if (sf?.id) keySummaryIds.push(sf.id);
+      }
+    }
+  }
+  for (const id of keySummaryIds) {
+    ensureVaultSelection(r, id);
+    vaultTextCache.delete(id);
+  }
+  save();
+  await refreshVaultFiles(true);
+  status('專案「' + projectName + '」已同步完成！共上傳 ' + uploadedTotal + ' 個檔案，並已自動掛載「結構清單」與「全劇本程式碼彙整」給所有 AI 讀取！');
+}
+
 async function uploadLocalFilesToVault(fileList) {
   const files = [...(fileList || [])].filter(Boolean);
   if (!files.length) return;
   const base = normalizedVaultBase();
-  const keyStr = String(vaultConfig.key || '').trim();
+  const keyStr = getLiveVaultKey();
   if (!base) return status('請先設定有效的暫存站網址');
   if (!keyStr) {
     if ($('vaultSettings')) $('vaultSettings').open = true;
@@ -170,8 +422,24 @@ async function uploadLocalFilesToVault(fileList) {
   const r = room();
   let okCount = 0;
   for (const file of files) {
-    if (file.size > 25 * 1024 * 1024) {
-      status('檔案「' + file.name + '」超過暫存站 25 MB 上限，已略過');
+    // 若為 .zip 壓縮檔（特別是大於 10 MB 的遊戲／專案壓縮包），自動智慧解包只抽取劇本／程式碼與完整素材目錄樹！
+    if (/\.zip$/i.test(file.name || '')) {
+      try {
+        status('正在瀏覽器端快速解包 ZIP 專案（自動略過大型音訊與字型）：' + file.name + '…');
+        const extracted = await extractProjectFromZip(file);
+        if (extracted.textEntries.length > 0) {
+          await uploadProjectEntriesToVault(extracted.projectName, extracted.allEntries, extracted.textEntries);
+          continue;
+        }
+      } catch (err) {
+        if (file.size > 90 * 1024 * 1024) {
+          status('ZIP 解包失敗（' + (err?.message || '未知錯誤') + '），建議改按「📂 上傳專案資料夾」直接選解壓後的資料夾！');
+          continue;
+        }
+      }
+    }
+    if (file.size > 90 * 1024 * 1024) {
+      status('檔案「' + file.name + '」超過 90 MB 上限；若是遊戲專案請改按「📂 上傳專案資料夾」');
       continue;
     }
     try {
@@ -396,6 +664,7 @@ function renderVaultPanel() {
       }
       save();
       renderVaultPanel();
+      renderAttachments();
       if (cb.checked && vaultConfig.includeText && f.isText) ensureSelectedVaultTexts(r);
     };
     const nameSpan = node('span', '', (f.pinned ? '📌 ' : '') + fileIconFor(f.filename, f.mimeType) + ' ' + f.filename);
@@ -626,7 +895,7 @@ async function refreshDiagnostics() {
   try {
     const result = await rpc('diagnostics', {}, 4000);
     $('diagnosticLog').textContent = JSON.stringify({
-      website: '0.12.0', steps: localDiagnostics, connector: result.entries
+      website: '0.12.1', steps: localDiagnostics, connector: result.entries
     }, null, 2);
   } catch (error) {
     logStep({action: 'diagnostics', error: error.message});
@@ -1117,9 +1386,30 @@ function renderAttachments() {
   const box = $('attachments');
   if (!box) return;
   box.replaceChildren();
-  const hasAny = draftUrls.length > 0 || draftImages.length > 0 || draftFiles.length > 0;
+  const r = room();
+  const selectedVault = getSelectedVaultFiles(r);
+  const hasAny = selectedVault.length > 0 || draftUrls.length > 0 || draftImages.length > 0 || draftFiles.length > 0;
   box.hidden = !hasAny;
   if (!hasAny) return;
+  for (const vf of selectedVault) {
+    const chip = node('div', 'att-chip att-vault');
+    const title = node('span', '', '☁ ' + vf.filename);
+    title.title = '共鳴暫存站檔案（點擊複製 AI 直讀網址）\n' + vf.directUrl;
+    title.onclick = () => copyText(vf.directUrl, '已複製暫存站直讀網址：' + vf.filename);
+    const badge = node('small', '', 'v' + (vf.version || 1) + ' · ' + formatBytes(vf.sizeBytes));
+    const remove = node('button', 'att-remove', '×');
+    remove.type = 'button';
+    remove.title = '從本討論室取消掛載（不會刪除雲端檔案）';
+    remove.disabled = !!data.run;
+    remove.onclick = () => {
+      r.vaultFileIds = (r.vaultFileIds || []).filter(id => id !== vf.id);
+      save();
+      renderVaultPanel();
+      renderAttachments();
+    };
+    chip.append(title, badge, remove);
+    box.append(chip);
+  }
   for (let i = 0; i < draftUrls.length; i++) {
     const item = draftUrls[i];
     const chip = node('div', 'att-chip');
@@ -4931,11 +5221,13 @@ if ($('vaultUrl')) {
   };
 }
 if ($('vaultKey')) {
-  $('vaultKey').onchange = () => {
+  const syncKey = (announce = false) => {
     vaultConfig.key = ($('vaultKey').value || '').trim();
     saveVaultConfig();
-    status(vaultConfig.key ? '已儲存暫存站寫入密鑰（僅存在本機瀏覽器）' : '已清除暫存站寫入密鑰');
+    if (announce) status(vaultConfig.key ? '已儲存暫存站寫入密鑰（僅存在本機瀏覽器）' : '已清除暫存站寫入密鑰');
   };
+  $('vaultKey').oninput = () => syncKey(false);
+  $('vaultKey').onchange = () => syncKey(true);
 }
 if ($('vaultAutoUpload')) {
   $('vaultAutoUpload').onchange = () => {
@@ -4964,6 +5256,20 @@ if ($('vaultUploadInput')) {
   $('vaultUploadInput').onchange = async () => {
     await uploadLocalFilesToVault($('vaultUploadInput').files);
     $('vaultUploadInput').value = '';
+  };
+}
+if ($('vaultFolderInput')) {
+  $('vaultFolderInput').onchange = async () => {
+    try {
+      status('正在掃描專案資料夾（自動略過大型音訊、字型與編譯快取）…');
+      const extracted = await extractProjectFromFolder($('vaultFolderInput').files);
+      if (extracted) {
+        await uploadProjectEntriesToVault(extracted.projectName, extracted.allEntries, extracted.textEntries);
+      }
+    } catch (err) {
+      status('專案資料夾上傳失敗：' + (err?.message || '未知錯誤'));
+    }
+    $('vaultFolderInput').value = '';
   };
 }
 if ($('vaultSettings')) {
